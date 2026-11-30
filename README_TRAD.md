@@ -30,7 +30,7 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 | 功能 | 說明 |
 |------|------|
 | **建立新專案** | 精靈式專案產生器，支援 HT32 FWLib（標準系列與 49x 系列） |
-| **匯入 uVision** | 匯入 Keil `.uvprojx` / `.uvmpw` 專案，自動產生 Makefile、連結腳本、clangd 設定 |
+| **匯入 uVision** | 匯入 Keil `.uvprojx` / `.uvmpw` 專案；支援單一專案與多專案工作區 |
 | **匯入 HT32-IDE** | 匯入一個或多個 Eclipse CDT `.project`/`.cproject` 專案資料夾 |
 | **編譯 / 清除** | 一鍵或工具列按鈕；支援複合式 Post-Build 任務 |
 | **除錯** | Cortex-Debug + pyOCD（預設）或內建 OpenOCD；支援 Flash & Debug 或 Attach 模式 |
@@ -38,7 +38,7 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 | **專案設定** | 提供編譯器旗標、除錯介面、Post-Build 指令的 WebView 設定面板 |
 | **專案檔案樹** | 原始碼群組檢視，支援新增/移除檔案與群組 |
 | **設定精靈** | HT32 設定檔視覺化編輯器（`conf.h`、`usbdconf.h`、`startup.s`），相容 Keil 精靈語法 |
-| **Code Intelligence (clangd)** | 自動產生 `.clangd` 與各專案獨立的 `compile_commands.json` |
+| **Code Intelligence (C/C++)** | 自動設定 C/C++ IntelliSense：每個專案獨立的 include 路徑、定義與編譯器旗標 |
 
 ---
 
@@ -262,7 +262,6 @@ MyProject/
 ```
 MyProject/                 ← 使用者命名的專案資料夾
 └── HT32_VSCode/           ← VS Code workspace root
-    ├── .clangd            ← 開啟專案時自動產生（clangd 設定）
     ├── .vscode/
     │   ├── tasks.json
     │   ├── launch.json
@@ -722,9 +721,9 @@ int main(void) {
 
 <br>
 
-## Code Intelligence（clangd）
+## Code Intelligence（C/C++ Extension）
 
-匯入或建立專案後，開啟專案時自動為每個專案產生 `.clangd` 與獨立的 `compile_commands.json`，提供完整的程式碼智慧辨識支援。多專案時，在專案樹點選任意節點，`.clangd` 會自動切換至該專案的 `compile_commands.json`。
+匯入或建立專案後，C/C++ 程式碼智慧辨識（IntelliSense）會自動設定完成。多專案時，在專案樹切換至不同專案，IntelliSense 會自動更新為該專案的編譯器旗標與 include 路徑。
 
 <img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/13.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 <img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/14.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
@@ -749,7 +748,7 @@ int main(void) {
 | `HT32: 清除建置輸出` | 清除編譯輸出 |
 | `HT32: 開啟設定` | 開啟專案設定 |
 | `HT32: 產生編譯與除錯設定` | 重新產生 `tasks.json` 與 `launch.json` |
-| `HT32: 重新產生 compile_commands.json` | 重新產生供 clangd 使用的 `compile_commands.json`；多專案工作區會顯示 QuickPick，可選擇單一專案或 **All Projects** |
+| `HT32: 重新產生 compile_commands.json` | 重新產生供 C/C++ IntelliSense 使用的 `compile_commands.json`；多專案工作區會顯示 QuickPick，可選擇單一專案或 **All Projects** |
 | `HT32: 重新產生 Makefile` | 從 `project.meta.json` 重新產生 `Makefile`；多專案工作區會顯示 QuickPick，可選擇單一專案或 **All Projects** |
 | `HT32: 關閉專案` | 關閉目前載入的專案 |
 | `HT32: 清除最近專案` | 清除最近開啟清單 |

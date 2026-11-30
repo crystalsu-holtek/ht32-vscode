@@ -27,51 +27,40 @@
   - 例：`HT32F52352` → 預設 `HT32_52352/`
   - 例：`HT32F49395_100LQFP` → 預設 `HT32_49395_100LQFP/`
 
-### Multi-project IntelliSense（clangd）
+### Multi-project IntelliSense（cpptools API）
 
 每個 `Project_*/` 各自有一個完整的 `compile_commands.json`，包含：
 - 正確的 gcc 完整路徑（替代裸名 `arm-none-eabi-gcc`）
-- `--target=arm-none-eabi`（讓 clangd 以 ARM target 解析型別）
+- `--target=arm-none-eabi`（確保正確解析 ARM 型別）
 - `-isystem` 旗標（newlib / gcc include 目錄，讓 `#include <stdint.h>` 不報錯）
 
-`.vscode/compile_commands.json` **不再產生**；不同 MCU 型號的共用 source file 會有不同 `-mcpu` 旗標，合併版本無法正確呈現。
+IntelliSense 透過 **cpptools Custom Configuration Provider API**（`vscode-cpptools`）提供，不依賴 `c_cpp_properties.json` 或 `C_Cpp.default.compileCommands`。
 
-#### compile_commands.json 尋找流程
+#### Ht32CppToolsProvider
 
-clangd 必須知道去哪裡找 `compile_commands.json`。Source files 通常位於 `MDK_ARMv537/`、FWLib 根目錄等位置，這些目錄是 `HT32_VSCode/` 的兄弟目錄或更上層，clangd 從 source file 往上搜尋時不會經過 `HT32_VSCode/`，因此無法靠 `.clangd` 的 `CompilationDatabase:` 自動找到。
+`src/tools/cpptoolsProvider.ts` 實作 `CustomConfigurationProvider`：
 
-**解法：`--compile-commands-dir` 明確指定**
+- **`loadProjects(bgParentDir, bgDirs, compilerPath)`**：讀取每個 bgDir 的 `includes.list`、`defines.list`、`compile_commands.json`，建立 in-memory `BgEntry[]`。每個 `BgEntry.fileSet` 存放正規化（lowercase / forward slash）的絕對路徑集合。
+- **`provideConfigurations(uris)`**：cpptools 開啟任一檔案時呼叫。若檔案在恰好一個 project 的 fileSet → 回傳該 project 的設定；若在多個（共用 source）→ 優先 active project；若不在任何 fileSet（header 或 FWLib 檔案）→ 用 active project。
+- **`findBgDirsForFile(filePath)`**：查詢包含該檔案的所有 bgAbsDir，tab 切換邏輯使用此方法。
+- **`setActiveBgDir(bgAbsDir)`** / **`getActiveBgDir()`**：管理 active project。
 
-`writeMakefileToolsSettings()` 在 `.vscode/settings.json` 的 `clangd.arguments` 寫入：
+#### settings.json 設定
+
+`writeMakefileToolsSettings()` 在 `.vscode/settings.json` 寫入：
 ```json
-"clangd.arguments": [
-  "--compile-commands-dir=${workspaceFolder}/Project_52352",
-  "--query-driver=C:/.../arm-none-eabi-gcc.exe"
-]
+"C_Cpp.intelliSenseEngine": "default",
+"clangd.enabled": false
 ```
 
-- `${workspaceFolder}` = `HT32_VSCode/`（VS Code workspace 根目錄）
-- 路徑指向 **active project** 的 bgDir，即包含 `compile_commands.json` 的目錄
-- `--compile-commands-dir` 優先於 `.clangd` 的 `CompilationDatabase:`，clangd 不管 source file 在哪個磁碟路徑都能找到
+- 不再寫入 `C_Cpp.default.compileCommands`（已改由 Provider API 提供，避免 workspace-level 設定污染 FWLib workspace folders）。
+- `clangd.enabled: false` 停用 clangd，避免與 cpptools 衝突。
 
-**切換 active project**
+#### 切換 active project
 
-使用者在 TreeView 點選不同 Project 節點時，`setClangdIntelliSenseProject()` 同時更新：
-1. `.clangd` 的 `CompilationDatabase:` 路徑（備用，`--compile-commands-dir` 優先）
-2. `settings.json` 的 `clangd.arguments` 中的 `--compile-commands-dir` 路徑（將最後一段 bgDir 名稱替換）
+使用者在 TreeView 點選 Project 節點時，`setCppToolsActiveProject()` 呼叫 `ht32CppToolsProvider.setActiveBgDir()` 並觸發 `notifyConfigChange()`（`didChangeCustomConfiguration`），cpptools 會重新查詢當前開啟檔案的設定（無需重啟）。
 
-兩者更新後執行 `clangd.restart`（若路徑相同則略過，避免不必要的閃爍）。
-
-**`.clangd` 設定**（放於 `HT32_VSCode/`）：
-```yaml
-CompileFlags:
-  CompilationDatabase: Project_52352
-  Add:
-    - --target=arm-none-eabi
-    - -isystem...
-Diagnostics:
-  UnusedIncludes: None
-```
+Tab 切換時，`onDidChangeActiveTextEditor` 透過 `findBgDirsForFile()` 查詢檔案歸屬：若恰好符合 1 個 project，自動切換 active project 並更新 status bar；若 0 個（header）或多個（共用 source）則不切換。
 
 ### 共用行為（tasks.json / TreeView）
 

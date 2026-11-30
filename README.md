@@ -30,7 +30,7 @@ A VS Code extension for **Holtek HT32** series Cortex-M microcontrollers (M0+/M3
 | Feature | Description |
 |---------|-------------|
 | **Create Project** | Wizard-driven project generator from HT32 FWLib |
-| **Convert uVision** | Import Keil `.uvprojx` / `.uvmpw` projects — Makefile, linker script, clangd config auto-generated |
+| **Convert uVision** | Import Keil `.uvprojx` / `.uvmpw` projects; single-project and multi-project workspace both supported |
 | **Convert HT32-IDE** | Import one or more Eclipse CDT `.project`/`.cproject` project folders |
 | **Build / Clean** | One-click or toolbar buttons; compound post-build task support |
 | **Debug** | Cortex-Debug + pyOCD (default) or bundled OpenOCD; Flash & Debug or Attach mode |
@@ -38,7 +38,7 @@ A VS Code extension for **Holtek HT32** series Cortex-M microcontrollers (M0+/M3
 | **Project Settings** | WebView panel for compiler flags, debug interface, post-build commands |
 | **Project File Tree** | Source groups view with add/remove files and groups |
 | **Configuration Wizard** | Visual editor for HT32 config files (`conf.h`, `usbdconf.h`, `startup.s`) — Keil-compatible wizard syntax |
-| **Code Intelligence (clangd)** | Auto-generates `.clangd` and per-project `compile_commands.json` |
+| **Code Intelligence (C/C++)** | Automatic C/C++ IntelliSense: include paths, defines, and compiler flags auto-configured per project |
 
 ---
 
@@ -260,7 +260,6 @@ MyProject/
 ```
 MyProject/                 ← user-named project folder
 └── HT32_VSCode/           ← VS Code workspace root
-    ├── .clangd            ← auto-generated on project open (clangd config)
     ├── .vscode/
     │   ├── tasks.json
     │   ├── launch.json
@@ -712,9 +711,9 @@ Settings here are machine-wide and saved to VS Code User Settings.
 
 <br>
 
-## Code Intelligence (clangd)
+## Code Intelligence (C/C++ Extension)
 
-After conversion or project creation, the extension auto-generates `.clangd` and a `compile_commands.json` for each project for full code intelligence support. In multi-project, `.clangd` automatically switches to the selected project's `compile_commands.json` when you click a node in the project tree.
+After conversion or project creation, C/C++ IntelliSense is automatically configured for all project files. In a multi-project workspace, switching to a different project in the tree updates IntelliSense to use that project's compiler flags and include paths.
 
 <img src="media/13.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 <img src="media/14.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
@@ -739,7 +738,7 @@ After conversion or project creation, the extension auto-generates `.clangd` and
 | `HT32: Clean` | Clean build output |
 | `HT32: Open Settings` | Open Project Settings |
 | `HT32: Generate Build & Debug Config` | Regenerate `tasks.json` and `launch.json` |
-| `HT32: Regenerate compile_commands.json` | Regenerate `compile_commands.json` for clangd; in multi-project workspaces shows a QuickPick to select one project or **All Projects** |
+| `HT32: Regenerate compile_commands.json` | Regenerate `compile_commands.json` for C/C++ IntelliSense; in multi-project workspaces shows a QuickPick to select one project or **All Projects** |
 | `HT32: Regenerate Makefile` | Regenerate `Makefile` from `project.meta.json`; in multi-project workspaces shows a QuickPick to select one project or **All Projects** |
 | `HT32: Close Project` | Close the currently loaded project |
 | `HT32: Clear Recent Projects` | Clear the Recent Projects list |

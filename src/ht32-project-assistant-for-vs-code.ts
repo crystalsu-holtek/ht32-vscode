@@ -14,6 +14,7 @@ import { StackAnalysisProvider, StackAnalysisTrackerFactory } from './tools/stac
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList, pathEq } from './tools/utils';
 import { syncAfterBuildBats } from './tools/afterbuildSync';
 import { writeCodeWorkspace } from './tools/codeWorkspace';
+import { ht32CppToolsProvider } from './tools/cpptoolsProvider';
 import * as https from 'https';
 import AdmZip = require('adm-zip');
 
@@ -41,6 +42,7 @@ function escScript(s: string): string {
 }
 
 let statusItem: vscode.StatusBarItem;
+let activeProjectItem: vscode.StatusBarItem;
 let buildRunning = false;
 let _taskCache: { tasks: vscode.Task[]; mtime: number; path: string } | undefined;
 let prebuiltDiagCollection: vscode.DiagnosticCollection;
@@ -288,6 +290,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
   extensionVersion = (ctx.extension.packageJSON as any).version as string || '';
   CHANNEL.show(true);
   logInfo(vscode.l10n.t('Extension activating...'));
+  ht32CppToolsProvider.setLog(msg => logInfo(msg));
+  ht32CppToolsProvider.connect(msg => logInfo(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
 
   // 只在 extensionPath 改變時（升版後首次啟動）才寫入，避免每次啟動都寫 settings.json
   // 存 forward slash：${config:ht32.internal.extensionRoot} 展開後直接給 OpenOCD TCL 用，反斜線會被 TCL 當 escape 吃掉
@@ -326,9 +330,12 @@ export async function activate(ctx: vscode.ExtensionContext) {
   statusItem.tooltip = 'Build with Make';
   statusItem.hide();
   statusItem.show(); // 顯示，但在沒有專案時我們會 hide
+  activeProjectItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+  activeProjectItem.tooltip = vscode.l10n.t('Active IntelliSense project');
+  activeProjectItem.hide();
   prebuiltDiagCollection = vscode.languages.createDiagnosticCollection('ht32-prebuilt');
   convertDiagCollection  = vscode.languages.createDiagnosticCollection('ht32-convert');
-  ctx.subscriptions.push(CHANNEL, statusItem, prebuiltDiagCollection, convertDiagCollection);
+  ctx.subscriptions.push(CHANNEL, statusItem, activeProjectItem, prebuiltDiagCollection, convertDiagCollection);
 
   ctx.subscriptions.push(
     vscode.window.registerTerminalLinkProvider({
@@ -515,14 +522,17 @@ export async function activate(ctx: vscode.ExtensionContext) {
     const item = e.selection[0];
     if (!item) { return; }
     const cv = (item as any).contextValue as string | undefined;
-    // Extract bgDir from item id regardless of tree level:
+    // file node は vscode.open で onDidChangeActiveTextEditor が発火するため除外。
+    // tab-switch ロジックが正しい project を自動検出する。
+    // project node / group node はファイルを開かないのでここで切り替える。
+    if (cv === 'file' || cv === 'sourceFile' || cv === 'linkerFile') { return; }
+    // Extract bgDir from item id:
     //   project* → id = buildGenDir
     //   group    → id = `${buildGenDir}::${groupName}`
-    //   file     → id = `${buildGenDir}::${groupName}::${relPath}`
     let bgDir: string | undefined;
     if (cv?.startsWith('project')) {
       bgDir = item.id;
-    } else if (cv === 'group' || cv === 'groupMixed' || cv === 'file' || cv === 'sourceFile' || cv === 'linkerFile') {
+    } else if (cv === 'group' || cv === 'groupMixed') {
       const sep = (item.id ?? '').indexOf('::');
       if (sep >= 0) bgDir = item.id!.slice(0, sep);
     }
@@ -1095,6 +1105,23 @@ export async function activate(ctx: vscode.ExtensionContext) {
     })
   );
 
+  // 切換 editor tab 時自動切換 active project：
+  // 查 provider 的 in-memory fileSet（與 provideConfigurations 用同一份資料）。
+  // 恰好一個 project 包含此檔才切換；header / 共用檔（多 match 或零 match）不動。
+  ctx.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor(editor => {
+      if (!editor) return;
+      if (!currentWsRoot()) return;
+      const filePath = editor.document.uri.fsPath.replace(/\\/g, '/').toLowerCase();
+      const matches = ht32CppToolsProvider.findBgDirsForFile(filePath);
+      if (matches.length !== 1) return;
+      const bgAbsDir = matches[0];
+      if (tree.getActiveIntelliSenseBgDir() === bgAbsDir) return;
+      setCppToolsActiveProject(path.dirname(bgAbsDir), path.basename(bgAbsDir));
+      tree.setActiveIntelliSense(bgAbsDir);
+    })
+  );
+
   // activeProjectFile 改變時重整 TreeView（rename 後 label 更新）
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(e => {
@@ -1165,7 +1192,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   checkDfpPackUpdatesInBackground(ctx.extensionPath, ctx).catch(e => logError(`[DFP] checkDfpPackUpdatesInBackground: ${e?.message ?? e}`));
   logInfo(vscode.l10n.t('Extension activated.'));
 }
-export function deactivate() {}
+export function deactivate() { ht32CppToolsProvider.dispose(); }
 
 async function handlePyocdDisconnect(session: vscode.DebugSession): Promise<void> {
   const btnReconnect: vscode.MessageItem = { title: vscode.l10n.t('Reconnect') };
@@ -2171,25 +2198,14 @@ async function smartRunTask(kind: 'build' | 'clean' | 'download' | 'erase') {
   else                  { await runTask(sel.taskLabel); }
 }
 
-/** TreeView 選到 project node 時，更新 .code-workspace 的 C_Cpp.default.compileCommands，
- *  讓 cpptools 切換到該 project 的 compile_commands.json。
- *  .code-workspace 是 workspace 層級設定，優先度高於 folder 層級的 settings.json。 */
+/** TreeView 選到 project node 時、或 tab 切換時、active project 切換時呼叫。
+ *  通知 cpptools provider 切換 active project，強制重新查詢當前檔案設定。 */
 function setCppToolsActiveProject(root: string, bgName: string) {
-  try {
-    const settingsPath = path.join(root, '.vscode', 'settings.json');
-    const ht32vsName: string = fs.existsSync(settingsPath)
-      ? (JSON.parse(fs.readFileSync(settingsPath, 'utf8'))['ht32.internal.activeProjectFile'] ?? '')
-      : '';
-    if (!ht32vsName) return;
-    const wsFilePath = path.join(root, ht32vsName.replace(/\.ht32vs$/i, '.code-workspace'));
-    if (!fs.existsSync(wsFilePath)) return;
-    const ws = JSON.parse(fs.readFileSync(wsFilePath, 'utf8'));
-    const wsFolderName = path.basename(root);
-    const newCcPath = `\${workspaceFolder:${wsFolderName}}/${bgName}/compile_commands.json`;
-    if ((ws.settings ?? {})['C_Cpp.default.compileCommands'] === newCcPath) return;
-    ws.settings = { ...(ws.settings ?? {}), 'C_Cpp.default.compileCommands': newCcPath };
-    fs.writeFileSync(wsFilePath, JSON.stringify(ws, null, 2) + '\n');
-  } catch { /* non-critical */ }
+  const bgAbsDir = path.join(bgParent(root), bgName);
+  ht32CppToolsProvider.setActiveBgDir(bgAbsDir);
+  ht32CppToolsProvider.notifyConfigChange();
+  activeProjectItem.text = `$(folder) ${bgName}`;
+  activeProjectItem.show();
 }
 
 
@@ -2343,18 +2359,6 @@ async function autoAttachProjectFromWorkspace(ctx: vscode.ExtensionContext, tree
       // 儘早設 loading state：讓 tree view 在背景工作完成前顯示 spinner
       setContextHasProject(true);
       tree.setLoading(true);
-      // 從 project.meta.json sources 動態推算 FWLib root，產生 FWLib root .clangd
-      try {
-        const _names = (readProjectOrder(parent) ?? fs.readdirSync(parent)).filter(d => isBgDir(parent, d));
-        const bgDirs = _names.map(d => path.join(parent, d));
-        if (bgDirs.length) {
-          const wsRoot = path.dirname(parent);
-          const meta = readProjectMeta(bgDirs[0]);
-          const anyLibSrc = Object.values(meta?.groups ?? {}).flat()
-            .find(f => /[/\\](library|utilities)[/\\]/i.test(f));
-          // ensureClangdAtFwlibRoot removed (switched to cpptools)
-        }
-      } catch { /* non-critical */ }
       // 每次開啟專案都重新產生 Makefile / sources.list / includes.list / defines.list / adefines.list
       // 確保與 project.meta.json + project.settings.json 保持一致
       try {
@@ -3221,9 +3225,6 @@ function writeMakefileToolsSettings(root: string, bgDirs: string[], gccPath?: st
     try { data = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {}
   }
 
-  const bgParentDir = bgParent(root);
-  const bgRel = path.relative(root, bgParentDir).replace(/\\/g, '/');
-  const primaryBg = bgDirs[0] ?? BG_BASE;
   data['makefile.configureOnOpen'] = false;
   data['cmake.configureOnOpen'] = false;
   data['cortex-debug.variableUseNaturalFormat'] = false;
@@ -3233,12 +3234,10 @@ function writeMakefileToolsSettings(root: string, bgDirs: string[], gccPath?: st
   delete data['clangd.arguments'];
   data['clangd.enabled'] = false;
 
-  // C_Cpp.default.compileCommands 套用到 workspace root 外的檔案（utilities/ 等）
-  // c_cpp_properties.json 的 compileCommands 只對 workspace 內的檔案有效
-  const ccPath = bgRel === ''
-    ? `\${workspaceFolder}/${primaryBg}/compile_commands.json`
-    : `\${workspaceFolder}/${bgRel}/${primaryBg}/compile_commands.json`;
-  data['C_Cpp.default.compileCommands'] = ccPath;
+  // CustomConfigurationProvider 負責提供 IntelliSense；settings.json 告知 cpptools 使用我們的 provider。
+  // 清掉舊版可能留下的 compileCommands 靜態值，避免與 provider 衝突。
+  delete data['C_Cpp.default.compileCommands'];
+  data['C_Cpp.default.configurationProvider'] = 'holtek.ht32-vscode';
 
   // Auto-detect file encoding (Big5, Shift-JIS, …) — set as default, don't override if user changed it
   if (data['files.autoGuessEncoding'] === undefined) {
@@ -3251,37 +3250,22 @@ function writeMakefileToolsSettings(root: string, bgDirs: string[], gccPath?: st
   if (LOG_WRITE) logInfo(`Write → ${path.join(path.basename(path.dirname(settingsPath)), path.basename(settingsPath)).replace(/\\/g, '/')}`);
   fs.writeFileSync(settingsPath, JSON.stringify(data, null, 2));
 
+  // 清掉 .code-workspace workspace-level 的舊 compileCommands 設定，
+  // 避免套用到 utilities/src 等 library workspace folder 導致 cpptools 在那裡找錯 compile_commands.json。
+  const wsFile = vscode.workspace.workspaceFile?.fsPath;
+  if (wsFile && wsFile.toLowerCase().endsWith('.code-workspace') && fs.existsSync(wsFile)) {
+    try {
+      const wsData = JSON.parse(fs.readFileSync(wsFile, 'utf8'));
+      if (wsData.settings && 'C_Cpp.default.compileCommands' in wsData.settings) {
+        delete wsData.settings['C_Cpp.default.compileCommands'];
+        fs.writeFileSync(wsFile, JSON.stringify(wsData, null, 2));
+        if (LOG_WRITE) logInfo(`Write → ${path.basename(wsFile)} (removed stale compileCommands)`);
+      }
+    } catch { /* non-critical */ }
+  }
+
 }
 
-function writeCppProperties(root: string, bgDirs: string[], _gccPath?: string) {
-  try {
-    const vscodeDir = path.join(root, '.vscode');
-    const bgParentDir = bgParent(root);
-    const bgRel = path.relative(root, bgParentDir).replace(/\\/g, '/');
-    const readText = (p: string) => fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
-
-    const configurations = bgDirs.map(bg => {
-      const bgAbsDir = path.join(bgParentDir, bg);
-      const includes = parseIncludesList(bgAbsDir, readText(path.join(bgAbsDir, 'includes.list')));
-      const defines  = [...readText(path.join(bgAbsDir, 'defines.list')).matchAll(/-D([^\s]+)/g)].map(m => m[1]);
-      const cfg: Record<string, unknown> = {
-        name: bg,
-        compileCommands: bgRel === ''
-          ? `\${workspaceFolder}/${bg}/compile_commands.json`
-          : `\${workspaceFolder}/${bgRel}/${bg}/compile_commands.json`,
-        includePath: includes,
-        defines,
-        intelliSenseMode: 'gcc-arm',
-      };
-      if (_gccPath) cfg['compilerPath'] = _gccPath.replace(/\\/g, '/');
-      return cfg;
-    });
-
-    const propsPath = path.join(vscodeDir, 'c_cpp_properties.json');
-    if (LOG_WRITE) logInfo(`Write → .vscode/c_cpp_properties.json`);
-    fs.writeFileSync(propsPath, JSON.stringify({ configurations, version: 4 }, null, 2));
-  } catch { /* non-critical */ }
-}
 
 async function generateTasksLaunchCommand(ctx: vscode.ExtensionContext) {
   // 優先使用已開啟的 workspace root，否則才跳 folder picker
@@ -4724,7 +4708,28 @@ async function generateTasksAndLaunchAndMakefile(
   // settings.json：需要 bgDirs 才能確定路徑，放在掃描完之後
   await writeMakefileToolsSettings(root, bgDirs, gccPath || undefined);
 
-  writeCppProperties(root, bgDirs, gccPath || undefined);
+  // Migration: remove stale files from previous IntelliSense approaches
+  try {
+    const clangdPath = path.join(root, '.clangd');
+    if (fs.existsSync(clangdPath)) { fs.unlinkSync(clangdPath); }
+    const cppPropsPath = path.join(root, '.vscode', 'c_cpp_properties.json');
+    if (fs.existsSync(cppPropsPath)) { fs.unlinkSync(cppPropsPath); }
+  } catch { /* non-critical */ }
+
+  // 載入所有 project 設定到 provider，cpptools 會透過 API 取得每個檔案的正確設定
+  const gccExe = gccPath
+    ? path.join(path.dirname(gccPath), process.platform === 'win32' ? 'arm-none-eabi-gcc.exe' : 'arm-none-eabi-gcc')
+    : 'arm-none-eabi-gcc';
+  ht32CppToolsProvider.loadProjects(bgParentDir, bgDirs, fs.existsSync(gccExe) ? gccExe : (gccPath ?? 'arm-none-eabi-gcc'));
+  // loadProjects 可能將 _activeBgAbsDir 重設為 _projects[0]（舊 active project 已不存在時），
+  // 需同步更新 status bar 和 treeview，確保 UI 與 provider 一致。
+  const activeBgDir = ht32CppToolsProvider.getActiveBgDir();
+  if (activeBgDir) {
+    activeProjectItem.text = `$(folder) ${path.basename(activeBgDir)}`;
+    activeProjectItem.show();
+    // tree.setActiveIntelliSense は activate() の setRoot → _initActiveBgFromWorkspace で同步される
+  }
+  ht32CppToolsProvider.notifyLoaded();
 
   // 把 make dir + gcc dir 都加進 PATH，確保 task 能找到工具
   const extPathFwd = extensionPath.replace(/\\/g, '/');
@@ -6071,27 +6076,15 @@ class ProjectTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     else   { this._activeIntelliSenseBgDir = ''; }
   }
 
-  /** 從 .code-workspace 的 C_Cpp.default.compileCommands 讀出 active bgDir。
-   *  與 setCppToolsActiveProject 一致：用 settings.json 的 ht32.internal.activeProjectFile 找正確的 .code-workspace。
-   *  回傳 true 表示成功設定，false 表示找不到。 */
-  private _initActiveBgFromWorkspace(root: string): boolean {
-    try {
-      const settingsPath = path.join(root, '.vscode', 'settings.json');
-      const ht32vsName: string = fs.existsSync(settingsPath)
-        ? (JSON.parse(fs.readFileSync(settingsPath, 'utf8'))['ht32.internal.activeProjectFile'] ?? '')
-        : '';
-      if (!ht32vsName) return false;
-      const wsFilePath = path.join(root, ht32vsName.replace(/\.ht32vs$/i, '.code-workspace'));
-      if (!fs.existsSync(wsFilePath)) return false;
-      const ws = JSON.parse(fs.readFileSync(wsFilePath, 'utf8'));
-      const ccPath: string = (ws.settings ?? {})['C_Cpp.default.compileCommands'] ?? '';
-      const match = ccPath.match(/\/([^/]+)\/compile_commands\.json$/);
-      if (!match) return false;
-      this._activeIntelliSenseBgDir = path.join(root, match[1]);
-      return true;
-    } catch { return false; }
+  /** active bgDir 初始化：優先從 cpptools provider 讀（provider 已在 loadProjects 設定好），
+   *  若 provider 尚未載入則保持空字串（第一次 tab 切換時再由 onDidChangeActiveTextEditor 設定）。 */
+  private _initActiveBgFromWorkspace(_root: string): boolean {
+    const bgDir = ht32CppToolsProvider.getActiveBgDir();
+    if (bgDir) { this._activeIntelliSenseBgDir = bgDir; return true; }
+    return false;
   }
   getRoot() { return this.root; }
+  getActiveIntelliSenseBgDir() { return this._activeIntelliSenseBgDir; }
 
   setActiveIntelliSense(bgDir: string) {
     if (this._activeIntelliSenseBgDir === bgDir) return;

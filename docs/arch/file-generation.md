@@ -167,7 +167,7 @@ CFLAGS/ASFLAGS 有變動時寫入 `.needs-rebuild`，下次 Build 前刪整個 `
 | `refreshDerivedFiles`（step 4，每次） | `writeCCDbFromLists()` |
 | `ht32.regenerateCompileCommands` 指令 | `regenerateCompileCommandsCommand()` |
 
-每個 bgDir 有自己的 `compile_commands.json`；`regenAllMakefileFlags` 完成後另外合併成 `.vscode/compile_commands.json`（供 clangd 使用）。
+每個 bgDir 有自己的 `compile_commands.json`；cpptools 透過 `.vscode/c_cpp_properties.json` 中各 configuration 的 `compileCommands` 路徑直接讀取，不合併成單一檔案。
 
 ---
 

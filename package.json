@@ -2,7 +2,7 @@
   "name": "ht32-vscode",
   "displayName": "Holtek HT32 VS Code Extension",
   "description": "Create, convert, and manage Holtek HT32 projects in VS Code. Supports Keil uVision (.uvprojx) and HT32-IDE (.project/.cproject) conversion, with build, flash, and debug support.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "publisher": "holtek",
   "icon": "icons/ht32.png",
   "l10n": "./l10n",
@@ -268,7 +268,7 @@
       }
     ],
     "configuration": {
-      "title": "HT32 VS Code Extension (V0.3.3)",
+      "title": "HT32 VS Code Extension (V0.3.4)",
       "properties": {
         "ht32.internal.activeProjectFile": {
           "type": "string",
@@ -312,7 +312,7 @@
       "activitybar": [
         {
           "id": "ht32Assistant",
-          "title": "HT32 VS Code Extension (V0.3.3)",
+          "title": "HT32 VS Code Extension (V0.3.4)",
           "icon": "icons/ht32.svg"
         }
       ]
@@ -341,7 +341,11 @@
       {
         "viewType": "ht32.ht32vsEditor",
         "displayName": "HT32 Project",
-        "selector": [{ "filenamePattern": "*.ht32vs" }],
+        "selector": [
+          {
+            "filenamePattern": "*.ht32vs"
+          }
+        ],
         "priority": "default"
       }
     ],
@@ -524,31 +528,84 @@
     "taskDefinitions": [
       {
         "type": "ht32-build",
-        "required": ["cwd"],
+        "required": [
+          "cwd"
+        ],
         "properties": {
-          "make":      { "type": "string",                            "description": "Full path to make executable" },
-          "cwd":       { "type": "string",                            "description": "Working directory for make" },
-          "args":      { "type": "array", "items": { "type": "string" }, "description": "make arguments" },
-          "extraPath": { "type": "array", "items": { "type": "string" }, "description": "Directories to prepend to PATH" }
+          "make": {
+            "type": "string",
+            "description": "Full path to make executable"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory for make"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "make arguments"
+          },
+          "extraPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Directories to prepend to PATH"
+          }
         }
       },
       {
         "type": "ht32-download",
-        "required": ["exe", "cwd"],
+        "required": [
+          "exe",
+          "cwd"
+        ],
         "properties": {
-          "exe":         { "type": "string",                            "description": "Full path to executable (openocd or pyocd)" },
-          "cwd":         { "type": "string",                            "description": "Working directory (workspace root)" },
-          "args":        { "type": "array", "items": { "type": "string" }, "description": "Command arguments" },
-          "passthrough": { "type": "boolean",                           "description": "Pass output through unchanged (for tools with their own ANSI coloring, e.g. pyocd)" }
+          "exe": {
+            "type": "string",
+            "description": "Full path to executable (openocd or pyocd)"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory (workspace root)"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command arguments"
+          },
+          "passthrough": {
+            "type": "boolean",
+            "description": "Pass output through unchanged (for tools with their own ANSI coloring, e.g. pyocd)"
+          }
         }
       },
       {
         "type": "ht32-postbuild",
-        "required": ["command", "cwd"],
+        "required": [
+          "command",
+          "cwd"
+        ],
         "properties": {
-          "command":   { "type": "string",                            "description": "Post-build shell command (e.g. arm-none-eabi-objcopy ...)" },
-          "cwd":       { "type": "string",                            "description": "Working directory (workspace root)" },
-          "extraPath": { "type": "array", "items": { "type": "string" }, "description": "Directories to prepend to PATH" }
+          "command": {
+            "type": "string",
+            "description": "Post-build shell command (e.g. arm-none-eabi-objcopy ...)"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory (workspace root)"
+          },
+          "extraPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Directories to prepend to PATH"
+          }
         }
       }
     ],
@@ -612,9 +669,11 @@
   },
   "dependencies": {
     "adm-zip": "^0.5.10",
-    "fast-xml-parser": "^4.4.0"
+    "fast-xml-parser": "^4.4.0",
+    "vscode-cpptools": "^7.1.1"
   },
   "devDependencies": {
+    "@types/adm-zip": "^0.5.8",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.106.3",
     "@vscode/vsce": "^3.9.1",

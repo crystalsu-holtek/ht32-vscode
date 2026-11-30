@@ -19,7 +19,7 @@
 | [arch/debug-session.md](arch/debug-session.md) | Debug session 架構：servertype openocd vs external 比較、cortex-debug 參數順序、已知問題 |
 | [arch/linker-startup.md](arch/linker-startup.md) | linker script 四條路徑來源（scatter→原檔名.ld / STD linker.ld / 49x _FLASH.ld / Create Project）、patchLdStackSections、startup .s heap/stack section、Keil vs GCC heap 計入 RAM 差異、Stack Usage 支援總覽 |
 | [arch/stack-analysis.md](arch/stack-analysis.md) | STACK USAGE 面板、Watermark 機制、DAP evaluate crash、IAP/AP MSP 來源 |
-| [arch/multi-project.md](arch/multi-project.md) | 多專案支援、compile_commands.json per-project、clangd IntelliSense 切換 |
+| [arch/multi-project.md](arch/multi-project.md) | 多專案支援、compile_commands.json per-project、cpptools IntelliSense 切換 |
 | [arch/fpu_present.md](arch/fpu_present.md) | `detectFpuPresentFromHeader`：device header `__FPU_PRESENT` 偵測機制、各路徑 search path、49x vs STD 行為差異 |
 | [arch/ht32ide-project-format.md](arch/ht32ide-project-format.md) | HT32-IDE 專案格式三種類型：Type-1 個別 file link / Type-2 folder link + 自訂變數 / 純本地資料夾（無 linkedResources） |
 | [arch/library-linking.md](arch/library-linking.md) | HT32-IDE 兩種 library 引入方式（直接路徑 vs -l/-L）、c/cpp.linker 合併解析 |
@@ -119,7 +119,7 @@ ht32.vscode.solution/
 | 模組 | 職責 |
 |------|------|
 | `ht32-project-assistant-for-vs-code.ts` | Extension 主入口。負責：`activate()` 啟動、註冊所有 Commands（convert / create / build / clean / download / debug / settings）、建立 ProjectTreeView 與 RecentProjectsTreeView、`generateTasksAndLaunchAndMakefile()` 產生 `.vscode/tasks.json` + `launch.json`（含 `bgDirSuffix()` 統一命名、`htBgDir` 欄位標記）、`regenerateMakefileFlags()` 將 Settings Webview 的設定同步回 Makefile、OpenOCD 相關函式（`selectTargetCfg` / `parseMcuCfg` / `selectInternalHlm` / SPIM loader 選擇） |
-| `tools/uv2make.ts` | Keil uVision `.uvprojx` / `.uvmpw` → Makefile 轉換器。解析 XML 取得 sources / includes / C defines（Cads）/ ASM-only defines（Aads）/ 記憶體配置 / scatter file / FPU 設定，呼叫 `scatter2ld` 產生 linker script，輸出 `Makefile` + `sources.list` + `includes.list` + `defines.list` + `adefines.list` + `compile_commands.json` + `project.meta.json`。`regenerateMakefileFlags()` 負責將 Settings Webview 儲存的所有設定重新寫入 Makefile（含 `cDefs`→`defines.list`、`aDefs`→`adefines.list`；接受 `cc?` 參數，傳入後同步更新 CC / AR / OBJCOPY / OBJDUMP / SIZE 五行）；舊版 Makefile 缺少 `LD_NO_WARN` 時自動補入 upgrade patch。Makefile LDFLAGS 以 `$(LD_NO_WARN)` 動態偵測 `--no-warn-rwx-segments` 支援（GCC 10/11 不支援，GCC 12+ 支援）；Windows 用 `findstr`、Unix 用 `grep`，以 `comma := ,` 解決 `$(if)` 不能含逗號的限制。**`writeCCDbFromLists(bgDir, opts)`** 是三條轉換路徑共用的 compile_commands.json 產生器，同時讀 `defines.list` + `adefines.list` 確保 clangd 看到全部 define；接受 `gccFullPath?`，傳入後自動使用完整路徑作為 compiler 並計算 `-isystem` 旗標。**`buildCCDb()`** 每個 entry 永遠插入 `--target=arm-none-eabi`，確保 clangd 以 ARM target 解析型別。**`computeIsystemPaths(gccFull)`** 從 gcc 完整路徑推算 newlib / gcc include 目錄，供 `writeCCDbFromLists` 呼叫。**`enforceMinHeap(heapSize)`** 強制最小 heap 大小（`MIN_HEAP_SIZE = 0x40`），所有路徑共用 |
+| `tools/uv2make.ts` | Keil uVision `.uvprojx` / `.uvmpw` → Makefile 轉換器。解析 XML 取得 sources / includes / C defines（Cads）/ ASM-only defines（Aads）/ 記憶體配置 / scatter file / FPU 設定，呼叫 `scatter2ld` 產生 linker script，輸出 `Makefile` + `sources.list` + `includes.list` + `defines.list` + `adefines.list` + `compile_commands.json` + `project.meta.json`。`regenerateMakefileFlags()` 負責將 Settings Webview 儲存的所有設定重新寫入 Makefile（含 `cDefs`→`defines.list`、`aDefs`→`adefines.list`；接受 `cc?` 參數，傳入後同步更新 CC / AR / OBJCOPY / OBJDUMP / SIZE 五行）；舊版 Makefile 缺少 `LD_NO_WARN` 時自動補入 upgrade patch。Makefile LDFLAGS 以 `$(LD_NO_WARN)` 動態偵測 `--no-warn-rwx-segments` 支援（GCC 10/11 不支援，GCC 12+ 支援）；Windows 用 `findstr`、Unix 用 `grep`，以 `comma := ,` 解決 `$(if)` 不能含逗號的限制。**`writeCCDbFromLists(bgDir, opts)`** 是三條轉換路徑共用的 compile_commands.json 產生器，同時讀 `defines.list` + `adefines.list` 確保 cpptools 看到全部 define；接受 `gccFullPath?`，傳入後自動使用完整路徑作為 compiler 並計算 `-isystem` 旗標。**`buildCCDb()`** 每個 entry 永遠插入 `--target=arm-none-eabi`，確保 cpptools 以 ARM target 解析型別。**`computeIsystemPaths(gccFull)`** 從 gcc 完整路徑推算 newlib / gcc include 目錄，供 `writeCCDbFromLists` 呼叫。**`enforceMinHeap(heapSize)`** 強制最小 heap 大小（`MIN_HEAP_SIZE = 0x40`），所有路徑共用 |
 | `tools/ht32ide2make.ts` | HT32-IDE `.project` / `.cproject` → Makefile 轉換器。解析 Eclipse CDT XML 取得 sources / includes / C defines / ASM-only defines（`tool.assembler` `assembler.defs`）/ 記憶體配置 / linker script，產生與 uv2make 相同格式的輸出。支援 M0/M3/M4 及 49x 系列，處理 HT32-IDE 特有的 exclude file 標記。`writeHt32IdeLists()` 分別寫入 `defines.list`（C defines）與 `adefines.list`（ASM-only defines），再由主程式呼叫 `writeCCDbFromLists()` 產生 compile_commands.json |
 | `tools/scatter2ld.ts` | Keil scatter file（`.sct` / `.lin`）→ GNU LD linker script 轉換器。支援 HT32 常見配置：標準 Flash/RAM、外部 SRAM、SPIM XIP、IAP offset、Option Bytes region。不處理組語轉換（`keil2gnu()` 在 `uv2make.ts`）；本模組聚焦 scatter 語法解析與 MEMORY/SECTIONS 產生 |
 | `tools/createProject.ts` | Create Project Wizard。從 bundled `templates/` 與使用者指定的 FWLib 目錄建立新的 GNU ARM 專案，產生 Makefile + linker script + startup + `project.settings.json`。支援標準系列（M0/M3/M4，讀 `.mk` template）與 49x 系列（無官方 GNU template，自產 Makefile）。包含 Settings Webview 的 recent FWLib 管理（最近 10 筆，選擇時移至首位）。寫入 .list 檔後呼叫 `writeCCDbFromLists()` 產生 compile_commands.json。Makefile 預設帶入 `extraCFlags: '-std=gnu11'`，與 Convert 路徑一致，避免 GCC 15 C23 `bool` 衝突 |
@@ -337,13 +337,14 @@ RecentTreeProvider
                     ├── project.settings.json (per-project 設定 + conversion metadata，含 cDefs/aDefs)
                     └── compile_commands.json ← writeCCDbFromLists() 讀 defines.list + adefines.list 產出
                                                三條路徑均先寫 .list，再呼叫同一函式，
-                                               clangd Regenerate 命令也走相同路徑
+                                               Regenerate 命令也走相同路徑
                               │
                               ↓
                     HT32_VSCode/.vscode/      (新版；舊版為 .vscode/)
                     ├── tasks.json            (Build / Clean；多專案加 Build All)
                     ├── launch.json           (cortex-debug + svdFile；lib 模式略過)
-                    └── settings.json         (gcc/openocd 路徑 + clangd query-driver)
+                    ├── settings.json         (gcc/openocd 路徑 + C_Cpp.default.compileCommands)
+                    └── c_cpp_properties.json (每個 Project/ 一個 configuration，含 compileCommands 路徑)
 ```
 
 ---
