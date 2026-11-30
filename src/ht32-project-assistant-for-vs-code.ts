@@ -522,17 +522,14 @@ export async function activate(ctx: vscode.ExtensionContext) {
     const item = e.selection[0];
     if (!item) { return; }
     const cv = (item as any).contextValue as string | undefined;
-    // file node は vscode.open で onDidChangeActiveTextEditor が発火するため除外。
-    // tab-switch ロジックが正しい project を自動検出する。
-    // project node / group node はファイルを開かないのでここで切り替える。
-    if (cv === 'file' || cv === 'sourceFile' || cv === 'linkerFile') { return; }
-    // Extract bgDir from item id:
+    // Extract bgDir from item id regardless of tree level:
     //   project* → id = buildGenDir
     //   group    → id = `${buildGenDir}::${groupName}`
+    //   file     → id = `${buildGenDir}::${groupName}::${relPath}`
     let bgDir: string | undefined;
     if (cv?.startsWith('project')) {
       bgDir = item.id;
-    } else if (cv === 'group' || cv === 'groupMixed') {
+    } else if (cv === 'group' || cv === 'groupMixed' || cv === 'file' || cv === 'sourceFile' || cv === 'linkerFile') {
       const sep = (item.id ?? '').indexOf('::');
       if (sep >= 0) bgDir = item.id!.slice(0, sep);
     }
