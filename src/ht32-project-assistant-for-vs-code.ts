@@ -256,12 +256,35 @@ class PostBuildPseudoterminal implements vscode.Pseudoterminal {
     const PATH  = this.extraPath.length
       ? this.extraPath.join(sep) + sep + (process.env['PATH'] ?? '')
       : process.env['PATH'] ?? '';
+    let decoder: InstanceType<typeof TextDecoder> = new TextDecoder('utf-8');
+    if (isWin) {
+      // reg query 輸出純 ASCII，避免 chcp 的中文輸出干擾數字解析
+      let enc = 'utf-8';
+      try {
+        const regOut = require('child_process').execSync(
+          'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage" /v OEMCP',
+          { encoding: 'ascii' },
+        ) as string;
+        const cp = regOut.match(/OEMCP\s+REG_SZ\s+(\d+)/)?.[1];
+        const encMap: Record<string, string> = {
+          '950': 'big5', '936': 'gbk', '932': 'shift_jis', '949': 'euc-kr',
+        };
+        if (cp && encMap[cp]) { enc = encMap[cp]; }
+      } catch {}
+      try {
+        decoder = new TextDecoder(enc, { fatal: false });
+      } catch {
+        decoder = new TextDecoder('utf-8');
+      }
+    } else {
+      decoder = new TextDecoder('utf-8');
+    }
     this.proc = spawn(
       isWin ? 'cmd' : 'sh', [isWin ? '/c' : '-c', this.command],
       { cwd: resolvedCwd, env: { ...process.env, PATH }, windowsHide: true },
     );
-    this.proc.stdout?.on('data', (d: Buffer) => splitter.push(d.toString()));
-    this.proc.stderr?.on('data', (d: Buffer) => splitter.push(d.toString()));
+    this.proc.stdout?.on('data', (d: Buffer) => splitter.push(decoder.decode(d, { stream: true })));
+    this.proc.stderr?.on('data', (d: Buffer) => splitter.push(decoder.decode(d, { stream: true })));
     this.proc.on('error', (err) => {
       if (done) return;
       done = true;
@@ -290,8 +313,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
   extensionVersion = (ctx.extension.packageJSON as any).version as string || '';
   CHANNEL.show(true);
   logInfo(vscode.l10n.t('Extension activating...'));
-  ht32CppToolsProvider.setLog(msg => logInfo(msg));
-  ht32CppToolsProvider.connect(msg => logInfo(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
+  ht32CppToolsProvider.setLog(() => {});
+  ht32CppToolsProvider.connect(() => {}, msg => logWarn(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
 
   // 只在 extensionPath 改變時（升版後首次啟動）才寫入，避免每次啟動都寫 settings.json
   // 存 forward slash：${config:ht32.internal.extensionRoot} 展開後直接給 OpenOCD TCL 用，反斜線會被 TCL 當 escape 吃掉

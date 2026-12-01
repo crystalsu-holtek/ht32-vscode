@@ -29,11 +29,11 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
 
   // ── 連接 cpptools API ──────────────────────────────────────────────────────
 
-  async connect(log: (msg: string) => void = () => {}): Promise<void> {
+  async connect(log: (msg: string) => void = () => {}, logErr: (msg: string) => void = () => {}): Promise<void> {
     log('CppTools provider: connecting...');
     const api = await getCppToolsApi(Version.v6);
     if (!api) {
-      log('CppTools provider: getCppToolsApi returned undefined (cpptools not available or version incompatible)');
+      logErr('CppTools provider: getCppToolsApi returned undefined (cpptools not available or version incompatible)');
       return;
     }
     this._api = api;

@@ -66,6 +66,29 @@ function parseBatPath(cmd: string): string | undefined {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// SRecord directory setup
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Create batDir/SRecord/ and move any srec_*.exe files from batDir into it.
+ * srec_make_combo.bat expects tools at %TOOL_PATH%\SRecord\srec_*.exe.
+ */
+function setupSRecordDir(batDir: string): void {
+  const srecDir = path.join(batDir, 'SRecord');
+  try { fs.mkdirSync(srecDir, { recursive: true }); } catch { return; }
+  let files: string[];
+  try { files = fs.readdirSync(batDir); } catch { return; }
+  for (const f of files) {
+    if (/^srec_.*\.exe$/i.test(f)) {
+      try {
+        fs.copyFileSync(path.join(batDir, f), path.join(srecDir, f));
+        try { fs.unlinkSync(path.join(batDir, f)); } catch { /* locked — harmless duplicate */ }
+      } catch { /* skip */ }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Core sync (single file)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -98,10 +121,44 @@ function syncOneBat(
   const bundledPath    = path.join(afterbuildDir, bundledName);
   const bundledContent = fs.readFileSync(bundledPath, 'utf8');
 
-  // Case a: file doesn't exist → copy from bundled (use bundled defaults, no user values to preserve)
+  // Case a: file doesn't exist → copy from bundled.
+  // For srec_make_combo.bat: migrate settings from legacy srec_make.bat if present,
+  // create SRecord/ subdir for srec exe tools, and rename the old bat to .bak.
   if (!fs.existsSync(batAbs)) {
     fs.mkdirSync(path.dirname(batAbs), { recursive: true });
-    fs.writeFileSync(batAbs, bundledContent);
+    let content = bundledContent;
+    if (batName === 'srec_make_combo.bat') {
+      const batDir      = path.dirname(batAbs);
+      const legacyPath  = path.join(batDir, 'srec_make.bat');
+      const legacyBakPath = legacyPath + '.bak';
+      const legacySrc   = fs.existsSync(legacyPath) ? legacyPath
+                        : fs.existsSync(legacyBakPath) ? legacyBakPath
+                        : undefined;
+      if (legacySrc) {
+        try {
+          const legacyContent = fs.readFileSync(legacySrc, 'utf8');
+          // syncBatUserKeys migrates keys that exist in legacyContent (e.g. APSEQ).
+          content = syncBatUserKeys(legacyContent, bundledContent);
+          // Legacy srec_make.bat stores end address at 0x34 (not length) → APSAVE_ENDADDR=1.
+          // It also runs HTEncrypt32.exe inline → AP_ENCRYPT=1.
+          // These keys are absent from the old bat, so apply them explicitly.
+          const legacyOverrides: Record<string, string> = {
+            APSAVE_ENDADDR: '1',
+            ...((/HTEncrypt32\.exe/i.test(legacyContent)) ? { AP_ENCRYPT: '1' } : {}),
+          };
+          for (const [key, val] of Object.entries(legacyOverrides)) {
+            content = content.replace(
+              new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=).*$`, 'im'),
+              (_m, prefix) => `${prefix}${val}`,
+            );
+          }
+          if (legacySrc === legacyPath)
+            fs.renameSync(legacyPath, legacyBakPath);
+        } catch { /* leave bundled defaults */ }
+      }
+      setupSRecordDir(batDir);
+    }
+    fs.writeFileSync(batAbs, content);
     return {
       action:  'copied',
       batPath: batAbs,
@@ -114,6 +171,22 @@ function syncOneBat(
   const existingRev     = readBatRevision(existingContent);
   const bundledRev      = readBatRevision(bundledContent);
   const maxRev          = MAX_REPLACEABLE_REV[batName];
+
+  // For srec_make_combo.bat: clean up orphan srec_make.bat left by relocateBatToWsRoot
+  // on re-conversion (case-a migration only runs when combo doesn't exist yet).
+  if (batName === 'srec_make_combo.bat') {
+    const legacyPath = path.join(path.dirname(batAbs), 'srec_make.bat');
+    if (fs.existsSync(legacyPath)) {
+      const bakPath = legacyPath + '.bak';
+      try {
+        if (fs.existsSync(bakPath))
+          fs.unlinkSync(legacyPath);    // .bak already exists — drop the new orphan copy
+        else
+          fs.renameSync(legacyPath, bakPath);
+      } catch { /* skip */ }
+    }
+    setupSRecordDir(path.dirname(batAbs));
+  }
 
   if (maxRev === undefined || existingRev > maxRev) {
     return { action: 'skipped', batPath: batAbs, message: '' };

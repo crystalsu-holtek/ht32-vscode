@@ -359,7 +359,10 @@ function translateKeilPostBuildCmd(
   if (!rawPath.includes('/') && !rawPath.includes('\\')) return '';
   const absPath    = path.resolve(projDir, rawPath.replace(/\//g, path.sep));
   const batDestAbs = relocateBatToWsRoot(absPath, projDir, wsRoot);
-  const relPath    = path.relative(wsRoot, batDestAbs);  // keep backslashes — cmd.exe needs them
+  const batDestFinal = path.basename(batDestAbs).toLowerCase() === 'srec_make.bat'
+    ? path.join(path.dirname(batDestAbs), 'srec_make_combo.bat')
+    : batDestAbs;
+  const relPath    = path.relative(wsRoot, batDestFinal);  // keep backslashes — cmd.exe needs them
   const pathToken = relPath.includes(' ') ? `"${relPath}"` : relPath;
 
   // Extract IC_NAME: 4th token of original command (after bat, mode, @L)

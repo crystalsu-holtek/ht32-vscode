@@ -780,7 +780,10 @@ export function resolveHt32IdePostBuildPath(cmd: string, wsRoot: string, srcRoot
   }
   const batAbs     = rawPath.replace(/\//g, path.sep);
   const batDestAbs = srcRoot ? relocateBatToWsRoot(batAbs, srcRoot, wsRoot) : batAbs;
-  const relPath    = path.relative(wsRoot, batDestAbs);  // keep backslashes
+  const batDestFinal = path.basename(batDestAbs).toLowerCase() === 'srec_make.bat'
+    ? path.join(path.dirname(batDestAbs), 'srec_make_combo.bat')
+    : batDestAbs;
+  const relPath    = path.relative(wsRoot, batDestFinal);  // keep backslashes
   const pathToken = relPath.includes(' ') ? `"${relPath}"` : relPath;
   return `${pathToken}${restArgs}`;
 }
