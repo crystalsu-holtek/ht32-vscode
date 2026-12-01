@@ -306,14 +306,13 @@ function parseProjectFile(projectPath: string, sourceEntries?: Array<{ name: str
     sources.push({ group, groupPath, absPath, groupRelPath: name.toLowerCase().replace(/\\/g, '/'), headerOnly: isHeader || undefined, missing: isMissing || undefined });
   }
 
-  // ── Type-2: folder links (shared-library / copy_PARENT style) ────────────
-  // Eclipse CDT spec: each sourceEntry name either maps to a type-2 folder link in .project,
-  // or (when no link exists) is a real local subdirectory of projectDir.
-  // Groups covered only by individual type-1 file links have their sources already resolved
-  // above and do not need folder scanning — but we must not suppress warnings for entries
-  // that have NEITHER type-1 coverage NOR a resolvable folder (genuinely missing).
-  // Always enter this block when sourceEntries exists so that per-entry logic runs for all
-  // entries — both for folder scanning and for missing-folder diagnostics.
+  // ── Type-2 folder links + local directories ───────────────────────────────
+  // Three source mechanisms are orthogonal and all run; deduplication below handles overlaps:
+  //   1. Type-1 file links  — already added above (explicit individual files)
+  //   2. Type-2 folder link — virtual folder pointing to an external directory
+  //   3. Local subdirectory — real subdirectory of projectDir (e.g. Config/ with syscalls.c)
+  // A group may have any combination. Warning is suppressed only when a group has neither a
+  // type-2 link nor a local directory but IS covered by type-1 links (legitimately file-only).
   const type1GroupNames = new Set(links
     .filter(l => String(l.type ?? '') === '1')
     .map(l => String(l.name ?? '').split('/')[0].toLowerCase())
@@ -360,30 +359,33 @@ function parseProjectFile(projectPath: string, sourceEntries?: Array<{ name: str
     for (const entry of sourceEntries) {
       if (!entry.name) continue;
       const entryKey = entry.name.toLowerCase();
-      const isCoveredByType1 = type1GroupNames.has(entryKey);
-      // Groups covered by type-1 file links have their sources already resolved individually;
-      // skip folder scanning for them to avoid unintended duplicates.
-      // Note: if a group has BOTH type-1 file links AND a type-2 folder link, the type-2 folder
-      // scan is also skipped — files in that folder not individually listed in type-1 links will be
-      // absent from the build. This edge case is not known to occur in real HT32-IDE projects.
-      if (isCoveredByType1) continue;
-      let folderAbs: string | undefined = folderLinkMap.get(entryKey);
-      if (!folderAbs) {
-        // No type-2 link — check if it exists as a real sub-directory of projectDir.
-        const localDir = path.join(projectDir, entry.name);
-        if (fs.existsSync(localDir)) folderAbs = localDir.replace(/\\/g, '/');
-      }
-      if (!folderAbs || !fs.existsSync(folderAbs.replace(/\//g, path.sep))) {
-        warnings.push({ message: `Source folder not found: ${entry.name} (${folderAbs ?? 'unresolved'})`, file: projectPath });
+
+      const type2Abs = folderLinkMap.get(entryKey);
+      const localDir = path.join(projectDir, entry.name);
+      const localAbs = fs.existsSync(localDir) ? localDir.replace(/\\/g, '/') : undefined;
+
+      if (!type2Abs && !localAbs) {
+        if (!type1GroupNames.has(entryKey)) {
+          warnings.push({ message: `Source folder not found: ${entry.name} (unresolved)`, file: projectPath });
+        }
         continue;
       }
-      const folderSources = scanSourceFolder(folderAbs.replace(/\//g, path.sep), entry.name, entry.excludeRelPaths, buildDirName);
-      sources.push(...folderSources);
-      logInfo(`HT32-IDE: scanned folder "${entry.name}" → ${folderSources.filter(s => !s.headerOnly).length} source(s)`);
+
+      // type2Abs may point to a non-existent path (resolveEclipseUri can return unresolved paths).
+      // localAbs is only set after existsSync confirmed it exists, so no recheck needed.
+      const foldersToScan: string[] = [];
+      if (type2Abs && fs.existsSync(type2Abs.replace(/\//g, path.sep))) foldersToScan.push(type2Abs);
+      if (localAbs) foldersToScan.push(localAbs);
+      for (const folderAbs of foldersToScan) {
+        const folderSources = scanSourceFolder(folderAbs.replace(/\//g, path.sep), entry.name, entry.excludeRelPaths, buildDirName);
+        sources.push(...folderSources);
+        logInfo(`HT32-IDE: scanned folder "${entry.name}" (${folderAbs}) → ${folderSources.filter(s => !s.headerOnly).length} source(s)`);
+      }
     }
   }
 
-  // Deduplicate by absPath (some 49x .project files list the same file twice)
+  // Deduplicate by absPath: handles 49x duplicate entries and overlaps between
+  // type-1 links, type-2 folder scans, and local directory scans.
   const seen = new Set<string>();
   const deduped = sources.filter(s => { if (seen.has(s.absPath)) return false; seen.add(s.absPath); return true; });
   return { projectName, sources: deduped, warnings };
