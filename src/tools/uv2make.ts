@@ -192,7 +192,7 @@ function remapInfoToOutDir(info: Extracted, projDir: string, outDirAbs: string, 
     if (!fs.existsSync(abs)) {
       logWarn(`Include path does not exist (check project depth): ${abs}`);
       const pos = findToken(rel);
-      warnings?.push({ message: `Include path does not exist: ${abs}`, line: pos?.line, col: pos?.col, len: rel.length });
+      warnings?.push({ message: vscode.l10n.t("Include path does not exist: {0}", abs), line: pos?.line, col: pos?.col, len: rel.length });
     }
     return normalize(path.relative(outDirAbs, abs));
   });
@@ -344,7 +344,7 @@ function translateKeilPostBuildCmd(
       const binTok  = binRel.includes(' ') ? `"${binRel}"` : binRel;
       const dstTok  = dstRel.includes(' ') ? `"${dstRel}"` : dstRel;
       if (!fs.existsSync(path.dirname(dstAbs))) {
-        warnings?.push({ message: `Post-build copy: destination directory does not exist: ${path.dirname(dstAbs)} — please verify the path in Settings (postBuildCmd).` });
+        warnings?.push({ message: vscode.l10n.t("Post-build copy: destination directory does not exist: {0} — please verify the path in Settings (postBuildCmd).", path.dirname(dstAbs)) });
       }
       return `cmd /C copy /Y ${binTok} ${dstTok}`;
     }
@@ -388,7 +388,7 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
     const xmlResult = XMLValidator.validate(rawXml);
     if (xmlResult !== true) {
       convWarnings.push({
-        message: `XML malformed (line ${xmlResult.err.line}): ${xmlResult.err.msg} — some source groups may be missing; fix the file and convert again`,
+        message: vscode.l10n.t("XML malformed (line {0}): {1} — some source groups may be missing; fix the file and convert again", xmlResult.err.line, xmlResult.err.msg),
         file: opts.uvprojx,
       });
       logWarn(`XML validation failed: ${xmlResult.err.msg} at line ${xmlResult.err.line}`);
@@ -405,7 +405,7 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
   if (infoRaw.symdefsOutputFile) {
     const symsLdName = path.basename(infoRaw.symdefsOutputFile, '.o') + '.ld';
     convWarnings.push({
-      message: `--symdefs detected: "gen_syms_ld.bat" (post-build) will produce "${symsLdName}". Dependent projects should include this file as a linker script.`,
+      message: vscode.l10n.t('--symdefs detected: "gen_syms_ld.bat" (post-build) will produce "{0}". Dependent projects should include this file as a linker script.', symsLdName),
       file: opts.uvprojx,
     });
   }
@@ -417,7 +417,7 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
     return ft?.ToolsetName ?? '';
   })();
   if (toolsetName && toolsetName !== 'ARM-ADS' && toolsetName !== 'ARM-GNU') {
-    convWarnings.push({ message: `Toolset "${toolsetName}" is not supported. Only AC6 (ARM-ADS) and GCC (ARM-GNU) projects can be converted.`, file: opts.uvprojx });
+    convWarnings.push({ message: vscode.l10n.t('Toolset "{0}" is not supported. Only AC6 (ARM-ADS) and GCC (ARM-GNU) projects can be converted.', toolsetName), file: opts.uvprojx });
     logWarn(`Unsupported toolset: ${toolsetName}`);
   }
 
@@ -477,7 +477,7 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
     logInfo(`Device from uvprojx: ${deviceName}`);
   } else {
     logWarn('Device name not found in .uvprojx; will fall back to default in launch.json');
-    convWarnings.push({ message: 'Device name not found in .uvprojx — will fall back to default in launch.json', file: opts.uvprojx });
+    convWarnings.push({ message: vscode.l10n.t("Device name not found in .uvprojx — will fall back to default in launch.json"), file: opts.uvprojx });
   }
 
   const t2 = doc.Project?.Targets?.Target;
@@ -2992,7 +2992,7 @@ function convertSctToLd(sctText: string, _templateRoot: string, deviceName?: str
     // "Verify section names" = informational (conversion succeeded, user should check) → output channel only.
     // Everything else (patch failures, LENGTH=0, unrecognized content, can't-convert) → Problems panel.
     if (!/Verify section names match actual/.test(w)) {
-      warnings?.push({ message: `scatter2ld: ${w}`, file: sctFile ?? '' });
+      warnings?.push({ message: vscode.l10n.t("scatter2ld: {0}", w), file: sctFile ?? '' });
     }
   }
   return { ld: result.ld, codeRegionName: result.codeRegionName };
@@ -3060,7 +3060,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
           if (heapSize) {
             const enfH = enforceMinHeap(heapSize);
             if (enfH !== heapSize) {
-              warnings?.push({ message: `_Min_Heap_Size=${heapSize} enforced to ${enfH} (GCC newlib-nano requires heap for printf)`, file: '' });
+              warnings?.push({ message: vscode.l10n.t("_Min_Heap_Size={0} enforced to {1} (GCC newlib-nano requires heap for printf)", heapSize, enfH ?? ''), file: '' });
               heapSize = enfH;
             }
             ldText = ldText.replace(/(_Min_Heap_Size\s*=\s*)[^;]+;/, `$1${heapSize};`);
@@ -3086,7 +3086,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
       return scatterLdName;
     } catch (e: any) {
       logWarn(`convertSctToLd failed (${e?.message}), fallback to FWLib linker.ld`);
-      warnings?.push({ message: `Linker script conversion failed (${e?.message}); falling back to FWLib linker.ld` });
+      warnings?.push({ message: vscode.l10n.t("Linker script conversion failed ({0}); falling back to FWLib linker.ld", e?.message ?? '') });
     }
   }
 

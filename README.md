@@ -636,6 +636,7 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 | DFP Path | Custom DFP path for SVD auto-detection |
 | SVD File | Peripheral register SVD file (blank = auto-detect) |
 | Erase Mode | `erase_sector` (default) / `erase_chip` |
+| Reset After Download | Reset and run MCU after flash download (default: on); uncheck to leave MCU halted |
 | Smart Flash | (PyOCD only) Skip unchanged pages for faster repeated download; |
 | Flash Loaders | Add external flash loaders (e.g. SPI Flash) |
 

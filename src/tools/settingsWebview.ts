@@ -35,7 +35,8 @@ export type ProjectSettings = {
   dfpPath:           string;
   svdFile:           string;
   flashLoaders:      FlashLoaderEntry[];
-  eraseMode:         string;
+  eraseMode:            string;
+  resetAfterDownload:   boolean; // reset and run after flash download
   serverType: string;          // 'openocd' | 'pyocd'
   openocdDebugLevel: number;
   smartFlash:        boolean;  // pyocd only: skip unchanged pages (smart_flash in pyocd.yaml)
@@ -86,8 +87,9 @@ const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   dfpPath:           '',
   svdFile:           '',
   flashLoaders:      [],
-  eraseMode:         'erase_sector',
-  serverType:        'pyocd',
+  eraseMode:            'erase_sector',
+  resetAfterDownload:   true,
+  serverType:           'pyocd',
   openocdDebugLevel: 1,
   smartFlash:        false,
   extraLibs:         [],
@@ -180,8 +182,9 @@ export function readProjectSettings(bgDir: string): ProjectSettings {
     dfpPath:           cfg.get('dfpPath',           DEFAULT_PROJECT_SETTINGS.dfpPath),
     svdFile:           cfg.get('svdFile',           DEFAULT_PROJECT_SETTINGS.svdFile),
     flashLoaders:      cfg.get<FlashLoaderEntry[]>('flashLoaders', DEFAULT_PROJECT_SETTINGS.flashLoaders),
-    eraseMode:         cfg.get<string>('eraseMode', DEFAULT_PROJECT_SETTINGS.eraseMode),
-    serverType:        DEFAULT_PROJECT_SETTINGS.serverType,
+    eraseMode:            cfg.get<string>('eraseMode',   DEFAULT_PROJECT_SETTINGS.eraseMode),
+    resetAfterDownload:   cfg.get<boolean>('resetAfterDownload', DEFAULT_PROJECT_SETTINGS.resetAfterDownload),
+    serverType:           DEFAULT_PROJECT_SETTINGS.serverType,
     openocdDebugLevel: cfg.get<number>('openocdDebugLevel', DEFAULT_PROJECT_SETTINGS.openocdDebugLevel),
     smartFlash:        cfg.get<boolean>('smartFlash', DEFAULT_PROJECT_SETTINGS.smartFlash),
     extraLibs:         cfg.get<string[]>('extraLibs', DEFAULT_PROJECT_SETTINGS.extraLibs),
@@ -244,8 +247,9 @@ async function writeProjectSettingsToWorkspace(s: ProjectSettings): Promise<void
   await cfg.update('adapterSerial',     s.adapterSerial     || undefined, target);
   await cfg.update('dfpPath',           s.dfpPath           || undefined, target);
   await cfg.update('svdFile',           s.svdFile           || undefined, target);
-  await cfg.update('eraseMode',         s.eraseMode         || undefined, target);
-  await cfg.update('smartFlash',        s.smartFlash        !== DEFAULT_PROJECT_SETTINGS.smartFlash        ? s.smartFlash        : undefined, target);
+  await cfg.update('eraseMode',           s.eraseMode             || undefined, target);
+  await cfg.update('resetAfterDownload',  s.resetAfterDownload    !== DEFAULT_PROJECT_SETTINGS.resetAfterDownload ? s.resetAfterDownload : undefined, target);
+  await cfg.update('smartFlash',          s.smartFlash            !== DEFAULT_PROJECT_SETTINGS.smartFlash         ? s.smartFlash         : undefined, target);
   await cfg.update('openocdDebugLevel', s.openocdDebugLevel || undefined, target);
   const loaders = s.flashLoaders.filter(l => l.flm && l.start && l.end);
   await cfg.update('flashLoaders', loaders.length > 0 ? loaders : undefined, target);
@@ -751,7 +755,7 @@ function buildHtml(
       )).join('\n')
     : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:8px 0 16px">
   ${vscode.l10n.t('No converted project found in the workspace. Convert a .uvprojx/.uvmpw first, then reopen this panel.')}
-</p>` + buildProjectSection('', '', '', DEFAULT_PROJECT_SETTINGS, [], availableFlms, '', [], commonSection);
+</p>` + buildProjectSection('', '', '', DEFAULT_PROJECT_SETTINGS, [], availableFlms, '', [], null);
 
   const saveCancelBar = (isTop: boolean) => `
 <div class="${isTop ? 'sticky-bar' : 'footer-bar'}">
@@ -920,7 +924,7 @@ ${saveCancelBar(true)}
 
 ${projSections}
 
-${isSingleProject ? '' : commonSection}
+${isSingleProject ? '' : buildCommonTabWrapper(commonSection)}
 
 ${saveCancelBar(false)}
 
@@ -1203,8 +1207,9 @@ function collectProjectSettings(bgName) {
     svdFile:           v(p + 'svdFile'),
     serverType: v(p + 'serverType') || 'pyocd',
     openocdDebugLevel: Number(v(p + 'openocdDebugLevel')),
-    smartFlash:   !!(document.getElementById(p + 'smartFlash')  && document.getElementById(p + 'smartFlash').checked),
-    eraseMode:         v(p + 'eraseMode'),
+    smartFlash:          !!(document.getElementById(p + 'smartFlash')          && document.getElementById(p + 'smartFlash').checked),
+    eraseMode:           v(p + 'eraseMode'),
+    resetAfterDownload:  !!(document.getElementById(p + 'resetAfterDownload') && document.getElementById(p + 'resetAfterDownload').checked),
     flashLoaders:      collectLoaders(bgName),
     extraLibs:         [],
     extraLibNames:     collectLibNames(bgName),
@@ -1543,18 +1548,13 @@ function buildProjectSection(
   }).join('');
 
 
-  const autoSection = autoLoaders.length > 0 ? `
-<p class="auto-section-label">${vscode.l10n.t('Auto-configured (from device info, read-only):')}</p>
-${autoLoaders.map(l => `<div class="loader-row auto-row" title="${esc(l.label)}">
+  const autoRowsHtml = autoLoaders.map(l => `<div class="loader-row auto-row" title="${esc(l.label)}">
   <span class="auto-icon">&#128274;</span>
   <span title="${esc(l.flm)}">${esc(l.flm.replace(/\.[^.]+$/, ''))}</span>
   <span class="auto-addr">${esc(l.start)}</span>
   <span class="auto-addr">${esc(l.end)}</span>
   <span></span>
-</div>`).join('')}
-<p class="auto-section-label">${vscode.l10n.t('Extra loaders (editable):')}</p>`
-  : (bgName ? `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:0 0 6px">
-  ${vscode.l10n.t('Auto flash loaders not detected. Ensure the project was converted (device name in project.settings.json). If you just converted, reopen this panel after the workspace reloads.')}</p>` : '');
+</div>`).join('');
 
   const titleHtml = bgName
     ? `<div class="proj-title"><span class="proj-badge">${esc(projectName || bgName)}</span></div>`
@@ -1652,22 +1652,40 @@ ${titleHtml}
 </div>
 <div class="settings-group">
 <h2>${vscode.l10n.t('Flash Loaders')}</h2>
-<div class="row">
-  <label>${vscode.l10n.t('Erase Mode')}</label>
-  <select id="${id('eraseMode')}">
-    ${opt('erase_sector', s.eraseMode, vscode.l10n.t('Erase Sectors (default)'))}
-    ${opt('erase_chip',   s.eraseMode, vscode.l10n.t('Erase Full Chip'))}
-  </select>
+<div class="lib-sub-group" style="margin-bottom:10px">
+  <div class="row" style="margin-bottom:0">
+    <label>${vscode.l10n.t('Erase Mode')}</label>
+    <select id="${id('eraseMode')}">
+      ${opt('erase_sector', s.eraseMode, vscode.l10n.t('Erase Sectors (default)'))}
+      ${opt('erase_chip',   s.eraseMode, vscode.l10n.t('Erase Full Chip'))}
+    </select>
+  </div>
+  <div class="row" style="margin-bottom:0">
+    <label>${vscode.l10n.t('Reset After Download')}</label>
+    <label class="checkbox-label"><input type="checkbox" id="${id('resetAfterDownload')}" ${s.resetAfterDownload !== false ? 'checked' : ''}> ${vscode.l10n.t('Reset and run after flash download')}</label>
+  </div>
 </div>
 ${availableFlms.length > 0 || autoLoaders.length > 0 ? `
-<div class="loader-header">
-  <span title="${vscode.l10n.t('Enabled')}">${vscode.l10n.t('En')}</span><span>${vscode.l10n.t('Flash Loader')}</span>
-  <span>${vscode.l10n.t('Start')}</span><span>${vscode.l10n.t('End')}</span><span></span>
+${autoLoaders.length > 0 ? `
+<div class="lib-sub-group" style="margin-bottom:10px">
+  <p class="auto-section-label" style="margin-top:0">${vscode.l10n.t('Auto-configured (from device info, read-only):')}</p>
+  <div class="loader-header">
+    <span></span><span>${vscode.l10n.t('Flash Loader')}</span>
+    <span>${vscode.l10n.t('Start')}</span><span>${vscode.l10n.t('End')}</span><span></span>
+  </div>
+  ${autoRowsHtml}
+</div>` : (bgName ? `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:0 0 10px">
+  ${vscode.l10n.t('Auto flash loaders not detected. Ensure the project was converted (device name in project.settings.json). If you just converted, reopen this panel after the workspace reloads.')}</p>` : '')}
+<div class="lib-sub-group">
+  <p class="auto-section-label" style="margin-top:0">${vscode.l10n.t('Extra loaders (editable):')}</p>
+  <div class="loader-header">
+    <span></span><span>${vscode.l10n.t('Flash Loader')}</span>
+    <span>${vscode.l10n.t('Start')}</span><span>${vscode.l10n.t('End')}</span><span></span>
+  </div>
+  <div id="${id('loaderRows')}">${loaderRowsHtml || `<p class="no-items">${vscode.l10n.t('No extra loaders.')}</p>`}</div>
+  ${availableFlms.length > 0 ? `<button class="btn-secondary add-btn" style="align-self:flex-start" onclick="addLoader(${bgName ? `'${esc(bgName)}'` : "''"})" >${vscode.l10n.t('+ Add Loader')}</button>` : ''}
+  <p class="hint" style="margin-top:4px">${vscode.l10n.t('Extra loaders for external flash (SPIM, etc.). PyOCD uses the FLM from the DFP pack; OpenOCD maps to the corresponding HLM. When any loader is present, SPIM auto-detection is skipped.')}</p>
 </div>
-${autoSection}
-<div id="${id('loaderRows')}">${loaderRowsHtml || `<p class="no-items">${vscode.l10n.t('No extra loaders.')}</p>`}</div>
-${availableFlms.length > 0 ? `<button class="btn-secondary add-btn" onclick="addLoader(${bgName ? `'${esc(bgName)}'` : "''"})" >${vscode.l10n.t('+ Add Loader')}</button>` : ''}
-<p class="hint" style="margin-top:4px">${vscode.l10n.t('Extra loaders for external flash (SPIM, etc.). PyOCD uses the FLM from the DFP pack; OpenOCD maps to the corresponding HLM. When any loader is present, SPIM auto-detection is skipped.')}</p>
 ` : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground)">${vscode.l10n.t('No SPIM flash loaders found in DFP. SPIM extra loaders are unavailable for this device.')}</p>`}
 </div>
 
@@ -1854,6 +1872,14 @@ ${availableFlms.length > 0 ? `<button class="btn-secondary add-btn" onclick="add
 ${commonHtml !== null ? `<div class="tab-panel" id="${p}tab_common">${commonHtml}</div><!-- /tab_common -->` : ''}
 
 ${wrapClose}`;
+}
+
+function buildCommonTabWrapper(commonHtml: string): string {
+  return `
+<div class="tab-bar">
+  <button class="tab-btn active" style="cursor:default;pointer-events:none">${vscode.l10n.t('Common')}</button>
+</div>
+<div class="tab-panel active">${commonHtml}</div>`;
 }
 
 /** Common settings section (Toolchain + Build Before Debug) — above all project sections */

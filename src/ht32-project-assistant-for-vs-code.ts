@@ -1359,10 +1359,12 @@ function applyPrebuiltDiagnostics(warnings: { file: string; projName: string }[]
   const diagMap = new Map<string, vscode.Diagnostic[]>();
   for (const { file: absPath, projName } of warnings) {
     const uri = vscode.Uri.file(absPath);
-    const projSuffix = projName ? ` Add equivalent .a to project: ${projName}` : '';
+    const msg = projName
+      ? vscode.l10n.t("Prebuilt binary skipped — Keil-compiled, not usable by GNU toolchain. Add equivalent .a to project: {0}", projName)
+      : vscode.l10n.t("Prebuilt binary skipped — Keil-compiled, not usable by GNU toolchain.");
     const diag = new vscode.Diagnostic(
       new vscode.Range(0, 0, 0, 0),
-      `Prebuilt binary skipped — Keil-compiled, not usable by GNU toolchain.${projSuffix}`,
+      msg,
       vscode.DiagnosticSeverity.Warning
     );
     diag.source = 'HT32 Convert';
@@ -2767,7 +2769,7 @@ function autoDetectIncbinDeps(
       while ((m = INCBIN_RE.exec(content)) !== null) {
         const incbinRel = m[1];  // e.g. "../../IAP.bin"
         const binName   = path.basename(incbinRel);  // "IAP.bin"
-        const msg = `${path.basename(srcAbs)} embeds \`${binName}\` via .incbin — ensure ${binName} is built and placed at \`${incbinRel}\` relative to the build directory before building this project.`;
+        const msg = vscode.l10n.t("{0} embeds `{1}` via .incbin — ensure {1} is built and placed at `{2}` relative to the build directory before building this project.", path.basename(srcAbs), binName, incbinRel);
         warnings.push({ message: msg, file: srcAbs });
         logInfo(`autoDetectIncbinDeps: warning emitted for ${path.basename(srcAbs)} → ${binName}`);
       }
@@ -5264,8 +5266,9 @@ async function generateTasksAndLaunchAndMakefile(
       if (projSettings.adapterSpeed.trim()) {
         dlArgs.push('--frequency', String(Number(projSettings.adapterSpeed) * 1000));
       }
-      if (projSettings.eraseMode === 'erase_chip') { dlArgs.push('--erase=chip'); }
-      if (projSettings.openocdDebugLevel >= 3)      { dlArgs.push('-v', '-v'); }   // DEBUG / DEBUG_IO
+      if (projSettings.eraseMode === 'erase_chip')    { dlArgs.push('--erase=chip'); }
+      if (projSettings.resetAfterDownload === false)  { dlArgs.push('--no-reset'); }
+      if (projSettings.openocdDebugLevel >= 3)        { dlArgs.push('-v', '-v'); }   // DEBUG / DEBUG_IO
       else if (projSettings.openocdDebugLevel >= 2) { dlArgs.push('-v'); }          // INFO
       // level <= 1: no flag — pyocd default is already WARNING (level 0 removed)
       dlArgs.push(bgElfForDl);
@@ -5322,7 +5325,7 @@ async function generateTasksAndLaunchAndMakefile(
         'reset halt',
         ...(isChipErase ? ['ht_flash erase_chip'] : []),
         `ht_flash write_image${isChipErase ? '' : ' erase'} {${bgElfForDl}}`,
-        'reset run',
+        projSettings.resetAfterDownload !== false ? 'reset run' : 'reset halt',
         'exit',
       ];
       const dlArgs = buildOpenOcdArgs(

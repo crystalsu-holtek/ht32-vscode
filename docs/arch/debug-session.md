@@ -216,11 +216,13 @@ cortex-debug 完全管理 OpenOCD 生命週期。OpenOCD 跑在 cortex-debug 建
 ```
 preLaunchTask: Build & Download <suffix>  ← Build → Download（Download 內含 Kill OpenOCD）
   Build <suffix>：make -j（含 Post-Build）
-  Download <suffix>：Kill OpenOCD → openocd → init → reset halt → [erase] → write → reset run → exit
+  Download <suffix>：Kill OpenOCD → openocd → init → reset halt → [erase] → write → reset run/halt → exit
     ↑ Kill 確保 probe 無人佔用；exit 後 probe 釋放
-    erase_sector：init → reset halt → ht_flash write_image erase <elf> → reset run → exit
-    erase_chip： init → reset halt → ht_flash erase_chip → ht_flash write_image <elf> → reset run → exit
-      ↑ 兩者皆採分離流程以保持一致性，不使用 program 指令。
+    erase_sector：init → reset halt → ht_flash write_image erase <elf> → reset run/halt → exit
+    erase_chip： init → reset halt → ht_flash erase_chip → ht_flash write_image <elf> → reset run/halt → exit
+      ↑ reset run/halt 由 resetAfterDownload 決定（true=run，false=halt，預設 true）
+        pyOCD：resetAfterDownload=false 時加 --no-reset 旗標
+        兩者皆採分離流程以保持一致性，不使用 program 指令。
         原因：program 內部寫死 flash write_image erase（sector erase），
         若搭配 ht_flags erase_chip 會產生雙重 erase → algorithm execution error。
 cortex-debug spawn OpenOCD（serverpath + configFiles + openOCDPreConfigLaunchCommands + openOCDLaunchCommands）

@@ -642,6 +642,7 @@ int main(void) {
 | DFP 路徑 | 自訂 DFP 路徑 |
 | SVD 檔案 | 周邊暫存器 SVD 檔案（空白 = 自動偵測） |
 | 抹除模式 | `erase_sector`（預設）/ `erase_chip` |
+| 下載後重置 | Flash 下載完成後重置並執行（預設：啟用）；取消勾選則燒完保持 halt |
 | Smart Flash | （僅 PyOCD）跳過未更動頁面，加速重複燒錄； |
 | Flash Loader | 附加外部 Flash Loader（例如 SPI Flash） |
 

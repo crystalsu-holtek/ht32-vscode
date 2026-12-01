@@ -1,7 +1,8 @@
 // src/tools/ht32ide2make.ts
 // Converts HT32-IDE (.project / .cproject) to Makefile + VS Code project files.
-import * as fs   from 'fs';
-import * as path from 'path';
+import * as fs     from 'fs';
+import * as path   from 'path';
+import * as vscode from 'vscode';
 import { XMLParser } from 'fast-xml-parser';
 import { detectFpuPresentFromHeader, find49xGccDir, fwlRootFromSourcePath, fwlRootFromTemplate, is49xDevice, patchLdStackSections, specsFlags, makeSrcRule, makeSpacedSrcRule, buildMakefileText, enforceMinHeap, generateStackAnalysis, writeCCDbFromLists, logInfo, logWarn, bundledGnuDirFromFwlRoot, FileOption, relocateBatToWsRoot, renameCUpperToLower } from './uv2make';
 import { readProjectSettings, writeProjectSettings } from './settingsWebview';
@@ -301,7 +302,7 @@ function parseProjectFile(projectPath: string, sourceEntries?: Array<{ name: str
     // but mark as missing so it is excluded from sources.list / Makefile.
     const isMissing = isCompilable && !fs.existsSync(absPath.replace(/\//g, path.sep));
     if (isMissing) {
-      warnings.push({ message: `Source file not found: ${absPath}\n(from .project entry: ${uri})`, file: projectPath });
+      warnings.push({ message: vscode.l10n.t("Source file not found: {0}\n(from .project entry: {1})", absPath, uri), file: projectPath });
     }
     sources.push({ group, groupPath, absPath, groupRelPath: name.toLowerCase().replace(/\\/g, '/'), headerOnly: isHeader || undefined, missing: isMissing || undefined });
   }
@@ -366,7 +367,7 @@ function parseProjectFile(projectPath: string, sourceEntries?: Array<{ name: str
 
       if (!type2Abs && !localAbs) {
         if (!type1GroupNames.has(entryKey)) {
-          warnings.push({ message: `Source folder not found: ${entry.name} (unresolved)`, file: projectPath });
+          warnings.push({ message: vscode.l10n.t("Source folder not found: {0} (unresolved)", entry.name), file: projectPath });
         }
         continue;
       }
@@ -1275,7 +1276,7 @@ export async function convertHt32IdeProject(
         logInfo(`HT32-IDE convert: copied extra ld script to GNU_ARM/: ${path.basename(eld)}`);
       } else {
         logWarn(`HT32-IDE convert: extra ld script not found: ${eld}`);
-        warnings.push({ message: `Extra linker script not found: ${eld}`, file: path.join(projectDir, '.project') });
+        warnings.push({ message: vscode.l10n.t("Extra linker script not found: {0}", eld), file: path.join(projectDir, '.project') });
       }
     }
   }

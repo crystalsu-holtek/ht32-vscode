@@ -44,7 +44,8 @@ Settings Webview 的每個選項儲存在 `project.settings.json`，儲存後透
 | adapterSerial | ✅ pyocd `--probe` / OpenOCD `adapter serial` | ✅ | 空字串 = 自動選 |
 | adapterSpeed | ✅ pyocd `--frequency`（kHz×1000）/ OpenOCD `adapter speed`（kHz） | ✅ | |
 | openocdDebugLevel | ✅ pyocd `-v`/`-vv` + OpenOCD `-d1`/`-d3`/`-d4` | ✅ serverArgs | level 2 = 預設，不加旗標 |
-| eraseMode | ✅ pyocd `--no-erase` / OpenOCD `flash write_image`（無 erase） | — | none 時 pyocd.yaml 仍設 `erase: sector` |
+| eraseMode | ✅ pyocd `--erase=chip` / OpenOCD `ht_flash erase_chip`（chip 時）；sector = 預設，無旗標 | — | |
+| resetAfterDownload | ✅ pyocd `--no-reset` / OpenOCD `reset halt`（代替 `reset run`） | — | 預設 true；false 時燒完保持 halt |
 | smartFlash | ✅ pyocd.yaml `smart_flash:` | — | PyOCD only |
 | flashLoaders | ✅ pyocd_user.py / OpenOCD HLM | — | SPIM extra loaders |
 | svdFile | — | ✅ 直接使用或自動從 DFP 查找 | |
