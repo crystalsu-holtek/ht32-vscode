@@ -643,7 +643,9 @@ int main(void) {
 | SVD 檔案 | 周邊暫存器 SVD 檔案（空白 = 自動偵測） |
 | 抹除模式 | `erase_sector`（預設）/ `erase_chip` |
 | 下載後重置 | Flash 下載完成後重置並執行（預設：啟用）；取消勾選則燒完保持 halt |
-| Smart Flash | （僅 PyOCD）跳過未更動頁面，加速重複燒錄； |
+| Flash 寫入後驗證 | （僅 OpenOCD）燒錄完成後讀回 Flash 內容並驗證與韌體相符（預設：關閉） |
+| Smart Flash | （僅 PyOCD）跳過未更動頁面，加速重複燒錄 |
+| 演算法 RAM | 覆寫 Flash 燒錄演算法使用的 RAM 起址與大小；留空則使用裝置預設值 |
 | Flash Loader | 附加外部 Flash Loader（例如 SPI Flash） |
 
 <img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/17.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">

@@ -53,6 +53,9 @@ export type ProjectSettings = {
   includePaths:  string[]; // all -I paths written to includes.list (converter-generated + user-added)
   cDefs?:        string[]; // C defines (without -D prefix) written to defines.list
   aDefs?:        string[]; // ASM-only defines (without -D prefix) written to adefines.list
+  ramAlgoStart?: string;  // override RAM start address for flash algorithm (empty = auto)
+  ramAlgoSize?:  string;  // override RAM size for flash algorithm (empty = auto)
+  verifyFlash?:  boolean; // verify flash after write (openocd: ht_flags verify; pyocd: not supported)
   // Read-only conversion metadata (written by convert/create, not user-editable via webview)
   mcu?:         string;   // e.g. "cortex-m0" / "cortex-m4"
   targetName?:  string;   // project/target name (used for ELF filename)
@@ -89,6 +92,7 @@ const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   flashLoaders:      [],
   eraseMode:            'erase_sector',
   resetAfterDownload:   true,
+  verifyFlash:          false,
   serverType:           'pyocd',
   openocdDebugLevel: 1,
   smartFlash:        false,
@@ -184,6 +188,7 @@ export function readProjectSettings(bgDir: string): ProjectSettings {
     flashLoaders:      cfg.get<FlashLoaderEntry[]>('flashLoaders', DEFAULT_PROJECT_SETTINGS.flashLoaders),
     eraseMode:            cfg.get<string>('eraseMode',   DEFAULT_PROJECT_SETTINGS.eraseMode),
     resetAfterDownload:   cfg.get<boolean>('resetAfterDownload', DEFAULT_PROJECT_SETTINGS.resetAfterDownload),
+    verifyFlash:          cfg.get<boolean>('verifyFlash', DEFAULT_PROJECT_SETTINGS.verifyFlash ?? false),
     serverType:           DEFAULT_PROJECT_SETTINGS.serverType,
     openocdDebugLevel: cfg.get<number>('openocdDebugLevel', DEFAULT_PROJECT_SETTINGS.openocdDebugLevel),
     smartFlash:        cfg.get<boolean>('smartFlash', DEFAULT_PROJECT_SETTINGS.smartFlash),
@@ -249,8 +254,11 @@ async function writeProjectSettingsToWorkspace(s: ProjectSettings): Promise<void
   await cfg.update('svdFile',           s.svdFile           || undefined, target);
   await cfg.update('eraseMode',           s.eraseMode             || undefined, target);
   await cfg.update('resetAfterDownload',  s.resetAfterDownload    !== DEFAULT_PROJECT_SETTINGS.resetAfterDownload ? s.resetAfterDownload : undefined, target);
+  await cfg.update('verifyFlash',         s.verifyFlash           !== DEFAULT_PROJECT_SETTINGS.verifyFlash         ? s.verifyFlash         : undefined, target);
   await cfg.update('smartFlash',          s.smartFlash            !== DEFAULT_PROJECT_SETTINGS.smartFlash         ? s.smartFlash         : undefined, target);
   await cfg.update('openocdDebugLevel', s.openocdDebugLevel || undefined, target);
+  await cfg.update('ramAlgoStart', s.ramAlgoStart || undefined, target);
+  await cfg.update('ramAlgoSize',  s.ramAlgoSize  || undefined, target);
   const loaders = s.flashLoaders.filter(l => l.flm && l.start && l.end);
   await cfg.update('flashLoaders', loaders.length > 0 ? loaders : undefined, target);
 }
@@ -511,7 +519,8 @@ export function openSettingsPanel(
   extensionPath: string,
   onSave: (updateConfig: boolean) => Promise<void>,
   detectedGccPath?: string,
-  ctx?: vscode.ExtensionContext
+  ctx?: vscode.ExtensionContext,
+  ramAlgoAutoByBg?: Record<string, { start: string; size: string }>
 ): void {
   if (panel) { panel.reveal(); return; }
 
@@ -540,7 +549,7 @@ export function openSettingsPanel(
 
   _openocdAvailable = fs.existsSync(openocdRoot);
   panel.webview.html = buildHtml(
-    machineSettings, bgDirs, projectSettingsByBg, availableFlms, autoLoadersByBg, projectNamesByBg, flmAddrMap, targetNamesByBg, linkerScriptsByBg, detectedGccPath
+    machineSettings, bgDirs, projectSettingsByBg, availableFlms, autoLoadersByBg, projectNamesByBg, flmAddrMap, targetNamesByBg, linkerScriptsByBg, detectedGccPath, ramAlgoAutoByBg
   );
 
   panel.webview.onDidReceiveMessage(async (msg) => {
@@ -731,7 +740,8 @@ function buildHtml(
   flmAddrMap: Record<string, { start: string; end: string }>,
   targetNamesByBg:   Record<string, string> = {},
   linkerScriptsByBg: Record<string, string[]> = {},
-  detectedGccPath?: string
+  detectedGccPath?: string,
+  ramAlgoAutoByBg?: Record<string, { start: string; size: string }>
 ): string {
   const flmsJson    = escScript(JSON.stringify(availableFlms));
   const addrMapJson = escScript(JSON.stringify(flmAddrMap));
@@ -751,7 +761,8 @@ function buildHtml(
         availableFlms,
         targetNamesByBg[bg.name]  ?? '',
         linkerScriptsByBg[bg.name] ?? DEFAULT_LINKER_SCRIPTS,
-        isSingleProject ? commonSection : null
+        isSingleProject ? commonSection : null,
+        ramAlgoAutoByBg?.[bg.name]
       )).join('\n')
     : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:8px 0 16px">
   ${vscode.l10n.t('No converted project found in the workspace. Convert a .uvprojx/.uvmpw first, then reopen this panel.')}
@@ -1210,7 +1221,10 @@ function collectProjectSettings(bgName) {
     smartFlash:          !!(document.getElementById(p + 'smartFlash')          && document.getElementById(p + 'smartFlash').checked),
     eraseMode:           v(p + 'eraseMode'),
     resetAfterDownload:  !!(document.getElementById(p + 'resetAfterDownload') && document.getElementById(p + 'resetAfterDownload').checked),
+    verifyFlash:         !!(document.getElementById(p + 'verifyFlash')         && document.getElementById(p + 'verifyFlash').checked),
     flashLoaders:      collectLoaders(bgName),
+    ramAlgoStart:      (v(p + 'ramAlgoStart') || '').trim(),
+    ramAlgoSize:       (v(p + 'ramAlgoSize')  || '').trim(),
     extraLibs:         [],
     extraLibNames:     collectLibNames(bgName),
     extraLibPaths:     collectLibPaths(bgName),
@@ -1257,9 +1271,13 @@ function onServerTypeChange(bgName) {
   updateJlinkOcdWarning(bgName);
   var p = bgName ? bgName + '__' : '';
   var stype = document.getElementById(p + 'serverType');
-  var smartFlashRow = document.getElementById(p + 'smartFlashRow');
-  if (smartFlashRow && stype) {
-    smartFlashRow.style.display = stype.value === 'pyocd' ? 'flex' : 'none';
+  var smartFlashEl = document.getElementById(p + 'smartFlash');
+  if (smartFlashEl && stype) {
+    smartFlashEl.disabled = (stype.value === 'openocd');
+  }
+  var verifyFlashEl = document.getElementById(p + 'verifyFlash');
+  if (verifyFlashEl && stype) {
+    verifyFlashEl.disabled = (stype.value === 'pyocd');
   }
   // Clear serial + rescan when switching server type (probe list differs between pyocd / openocd)
   var serialEl = document.getElementById(p + 'adapterSerial');
@@ -1498,7 +1516,8 @@ function buildProjectSection(
   availableFlms: string[],
   defaultTargetName: string = '',
   linkerScripts: string[] = DEFAULT_LINKER_SCRIPTS,
-  commonHtml: string | null = null
+  commonHtml: string | null = null,
+  ramAlgoAuto?: { start: string; size: string }
 ): string {
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const p   = bgName ? bgName + '__' : '';
@@ -1635,11 +1654,6 @@ ${titleHtml}
   </select>
   <p class="hint">${vscode.l10n.t('★ Level 2 is the recommended default: matches OpenOCD INFO output and enables pyocd progress bar / pyocd_user.py logs.')}</p>
 </div>
-<div class="row" id="${id('smartFlashRow')}" style="display:${s.serverType === 'pyocd' ? 'flex' : 'none'}">
-  <label>${vscode.l10n.t('Smart Flash')}</label>
-  <label class="checkbox-label"><input type="checkbox" id="${id('smartFlash')}" ${s.smartFlash ? 'checked' : ''}> ${vscode.l10n.t('Skip unchanged pages (faster repeated download)')}</label>
-  <p class="hint">${vscode.l10n.t('PyOCD only. When enabled, pyocd reads back each flash page before writing and skips identical pages. Disable if EXT flash read-back is unreliable.')}</p>
-</div>
 <div class="row">
   <label>${vscode.l10n.t('DFP Path (for SVD auto-detection)')}</label>
   <input id="${id('dfpPath')}" type="text" value="${esc(s.dfpPath)}" placeholder="e.g. ./dfp/Holtek/HT32_DFP/1.0.76">
@@ -1661,9 +1675,24 @@ ${titleHtml}
     </select>
   </div>
   <div class="row" style="margin-bottom:0">
-    <label>${vscode.l10n.t('Reset After Download')}</label>
     <label class="checkbox-label"><input type="checkbox" id="${id('resetAfterDownload')}" ${s.resetAfterDownload !== false ? 'checked' : ''}> ${vscode.l10n.t('Reset and run after flash download')}</label>
   </div>
+  <div class="row" style="margin-bottom:0">
+    <label class="checkbox-label"><input type="checkbox" id="${id('verifyFlash')}" ${s.serverType !== 'pyocd' && s.verifyFlash ? 'checked' : ''}${s.serverType === 'pyocd' ? ' disabled' : ''}> ${vscode.l10n.t('Verify after flash write')}</label>
+  </div>
+  <div class="row" style="margin-bottom:0">
+    <label class="checkbox-label"><input type="checkbox" id="${id('smartFlash')}" ${s.smartFlash && s.serverType !== 'openocd' ? 'checked' : ''}${s.serverType === 'openocd' ? ' disabled' : ''}> ${vscode.l10n.t('Skip unchanged pages (faster repeated download)')}</label>
+  </div>
+</div>
+<div class="lib-sub-group" style="margin-bottom:10px">
+  <p class="auto-section-label" style="margin-top:0">${vscode.l10n.t('RAM for Algorithm')}</p>
+  <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+    <label style="white-space:nowrap;min-width:0">${vscode.l10n.t('Start')}</label>
+    <input id="${id('ramAlgoStart')}" type="text" value="${esc(s.ramAlgoStart ?? '')}" placeholder="${ramAlgoAuto?.start ? `${ramAlgoAuto?.start} (auto)` : vscode.l10n.t('e.g. 0x20000000')}" style="width:130px;flex:0 0 auto">
+    <label style="white-space:nowrap;min-width:0">${vscode.l10n.t('Size')}</label>
+    <input id="${id('ramAlgoSize')}" type="text" value="${esc(s.ramAlgoSize ?? '')}" placeholder="${ramAlgoAuto?.size ? `${ramAlgoAuto?.size} (auto)` : vscode.l10n.t('e.g. 0x1000')}" style="width:130px;flex:0 0 auto">
+  </div>
+  <p class="hint" style="margin:4px 0 0">${vscode.l10n.t('RAM area used by the flash programming algorithm. Leave empty to use device defaults.')}</p>
 </div>
 ${availableFlms.length > 0 || autoLoaders.length > 0 ? `
 ${autoLoaders.length > 0 ? `

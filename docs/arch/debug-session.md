@@ -461,7 +461,31 @@ cortex-debug 在 `overrideResetCommands` 執行完後會**自動加一個 `conti
 | `adapter serial/speed` | `openOCDLaunchCommands`（configFiles 之後）|
 | `hlm_SRAM / hlm_loader / ht_flags / set WORKAREASIZE` | `openOCDPreConfigLaunchCommands`（configFiles 之前）|
 
-分割原因：`hlm_SRAM / hlm_loader` 必須在 target cfg source 之前定義。
+分割原因：`hlm_SRAM / hlm_loader / ht_flags / set WORKAREASIZE` **全部**必須在 `-f target.cfg` 之前定義，不只是 `set WORKAREASIZE`。
+
+**實測確認（2026-12-02）**：`hlm_SRAM` 放在 cfg 之後會導致「Insufficient RAM for Flash Algorithms!」。
+原因：OpenOCD 在載入 cfg 時就建立 target 並設定 work area；`hlm_SRAM` 必須在此之前告訴 HLM loader 演算法放置位址與大小，順序顛倒時 HLM 以 cfg 預設值（0x20000000 / 0x800）計算，與實際設定衝突。
+
+**`buildOpenOcdArgs`（shell task 路徑）**：所有 `preConfigCmds` 均在 cfg 之前輸出。  
+**`openOCDPreConfigLaunchCommands`（cortex-debug 路徑）**：Cortex-Debug 本身就保證 preConfig 在 cfg 之前，行為一致。
+
+---
+
+### WORKAREASIZE 與 hlm_SRAM size 的區別
+
+兩者是**獨立**的概念，不能使用同一個值：
+
+| 參數 | 意義 | 來源 |
+|------|------|------|
+| `set WORKAREASIZE` | OpenOCD cfg 設定整塊 work area 的大小（**完整 RAM 大小**）| 自動查詢（Settings.ini → PDSC），永遠不受使用者 override |
+| `hlm_SRAM <start> <size>` | HLM loader 的演算法放置起點與大小（**可小於完整 RAM**）| 使用者可 override（RAM for Algorithm 設定）|
+
+典型 Audio Workshop 情境（.hdc 音訊資料佔用 RAM 起始區段）：
+```
+hlm_SRAM   0x20000200  0x2000   ← 演算法放在偏移後，避開 .hdc
+set WORKAREASIZE  0x4000        ← 完整 RAM 大小（MCU 的實際 RAM）
+```
+若 WORKAREASIZE 誤設為演算法大小（0x2000），演算法結束位址（0x20002200）會超出 work area 終點（0x20002000），觸發「Insufficient RAM」。
 
 ---
 

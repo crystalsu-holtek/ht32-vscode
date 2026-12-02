@@ -637,7 +637,9 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 | SVD File | Peripheral register SVD file (blank = auto-detect) |
 | Erase Mode | `erase_sector` (default) / `erase_chip` |
 | Reset After Download | Reset and run MCU after flash download (default: on); uncheck to leave MCU halted |
-| Smart Flash | (PyOCD only) Skip unchanged pages for faster repeated download; |
+| Verify After Flash Write | (OpenOCD only) Read back flash contents after programming and verify they match the firmware (default: off) |
+| Smart Flash | (PyOCD only) Skip unchanged pages for faster repeated download |
+| RAM for Algorithm | Override the RAM address and size used by the flash programming algorithm; leave blank to use device defaults |
 | Flash Loaders | Add external flash loaders (e.g. SPI Flash) |
 
 <img src="media/17.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">

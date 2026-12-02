@@ -875,6 +875,17 @@ export async function activate(ctx: vscode.ExtensionContext) {
       const settingsOcdExe  = (vscode.workspace.getConfiguration('ht32').get<string>('openocdPath', '').trim())
                               || `${settingsOcdRoot}/bin/openocd.exe`;
       const detectedGcc = await locateArmGcc();
+      // Compute auto RAM-for-algorithm values per project for webview placeholder display
+      const settingsIniMap = readSettingsIni(extensionPath);
+      const ramAlgoAutoByBg: Record<string, { start: string; size: string }> = {};
+      for (const bg of bgDirsArg) {
+        const { deviceName: devName } = readProjectSettings(bg.dir);
+        const { start, size } = resolveRamWorkArea(devName, extensionPath, settingsIniMap);
+        ramAlgoAutoByBg[bg.name] = {
+          start: '0x' + start.toString(16).toUpperCase(),
+          size:  size !== undefined ? '0x' + size.toString(16).toUpperCase() : '',
+        };
+      }
       openSettingsPanel(bgDirsArg, availableFlms, autoLoadersByBg, projectNamesByBg, flmAddrMap, settingsOcdExe, settingsOcdRoot, extensionPath, async (updateConfig) => {
         if (!root) return;
         if (updateConfig) {
@@ -883,7 +894,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
           await regenAllMakefileFlags(root, bgDirsArg);  // 只 regen 此 .ht32vs 的 projects
         }
         tree.refresh();  // linkerScripts / sources 改變後同步更新 TreeView
-      }, detectedGcc ?? undefined, ctx);
+      }, detectedGcc ?? undefined, ctx, ramAlgoAutoByBg);
     }),
     vscode.commands.registerCommand('ht32.download', () => smartRunTask('download')),
     vscode.commands.registerCommand('ht32.eraseFlash', () => smartRunTask('erase')),
@@ -3486,6 +3497,27 @@ function readSettingsIni(extPath: string): Record<string, number> {
 }
 
 /**
+ * Resolve the RAM work area used by flash programming algorithms.
+ * Priority: Settings.ini → PDSC IRAM1.
+ * Returns start/size as numbers; size is undefined when no data is available (caller applies fallback).
+ * Pass a pre-computed settingsMap to avoid re-reading Settings.ini in tight loops.
+ */
+function resolveRamWorkArea(
+  deviceName: string | undefined,
+  extPath: string,
+  settingsMap?: Record<string, number>,
+): { start: number; size: number | undefined } {
+  const map = settingsMap ?? readSettingsIni(extPath);
+  const prefix = (deviceName ?? '').replace(/_[^_]+$/, '');
+  const iniSize = (deviceName ? map[deviceName] : undefined) ?? (prefix ? map[prefix] : undefined);
+  const pdscIram1 = deviceName ? readPdscIram1(deviceName, extPath) : undefined;
+  return {
+    start: pdscIram1?.start ?? 0x20000000,
+    size:  iniSize ?? pdscIram1?.size,
+  };
+}
+
+/**
  * Get flash and option bytes address ranges for a device from PDSC.
  * Scans all DFP versions (union, newest first) via getAllPdscPaths().
  * Internal flash: first non-EXT, non-OPT algorithm entry.
@@ -4002,7 +4034,10 @@ function buildHlmPreConfigCmds(
   adapterSerial: string = '',
   adapterSpeed:  string = '',
   eraseMode:     string = 'erase_sector',
-  outputExtRoot?: string  // prefix for paths embedded in output strings; defaults to extPath
+  outputExtRoot?: string,  // prefix for paths embedded in output strings; defaults to extPath
+  ramAlgoStartOverride?: string,  // user override for RAM start address
+  ramAlgoSizeOverride?: string,   // user override for RAM size
+  verifyFlash: boolean = false,
 ): string[] {
   // Use absolute paths for hlm_loader so ht32_probe() can find ../MCU/<device>.cfg
   // relative to the OpenOCD executable regardless of the process CWD.
@@ -4018,24 +4053,20 @@ function buildHlmPreConfigCmds(
   if (adapterSerial.trim()) cmds.push(`adapter serial ${adapterSerial.trim()}`);
   if (adapterSpeed.trim())  cmds.push(`adapter speed ${adapterSpeed.trim()}`);
 
-  // Work area size: Settings.ini → PDSC IRAM1 → physicalRamLength fallback.
+  // Work area size: user override → Settings.ini → PDSC IRAM1 → physicalRamLength fallback.
   // Use physicalRamOrigin/physicalRamLength (pre-DataAddressRange) for hlm_SRAM:
   // flash algorithms run before the MCU executes any code, so the full physical
   // RAM is available regardless of IAP software reservations at the start of RAM.
-  const settingsMap = readSettingsIni(extPath);
-  const prefix      = (deviceName || '').replace(/_[^_]+$/, '');
-  const workAreaNum = deviceName && settingsMap[deviceName]
-    ? settingsMap[deviceName]
-    : prefix && settingsMap[prefix]
-      ? settingsMap[prefix]
-      : undefined;
-  const pdscIram1   = deviceName ? readPdscIram1(deviceName, extPath) : undefined;
-  const workAreaSz  = workAreaNum !== undefined
-    ? '0x' + workAreaNum.toString(16)
-    : pdscIram1 !== undefined ? '0x' + pdscIram1.size.toString(16) : ramLength;
-  // IAP projects shift ramOrigin via DataAddressRange; PDSC always has the physical start.
-  const hlmRamOrigin = pdscIram1 !== undefined ? '0x' + pdscIram1.start.toString(16) : ramOrigin;
-  cmds.push(`hlm_SRAM ${hlmRamOrigin} ${workAreaSz}`);
+  const { start: waStartNum, size: waSizeNum } = resolveRamWorkArea(deviceName, extPath);
+  // fullRamSz → WORKAREASIZE (always full physical RAM, never user-overridden).
+  // hlm_SRAM size may be smaller (e.g. audio workshop: .hdc data occupies start of RAM,
+  // algorithm placed after it). OpenOCD needs the full range; HLM places algo within it.
+  const fullRamSz    = waSizeNum !== undefined ? '0x' + waSizeNum.toString(16) : ramLength;
+  const hlmAlgoSz    = ramAlgoSizeOverride?.trim() ? ramAlgoSizeOverride.trim() : fullRamSz;
+  const hlmRamOrigin = ramAlgoStartOverride?.trim()
+    ? ramAlgoStartOverride.trim()
+    : '0x' + waStartNum.toString(16);
+  cmds.push(`hlm_SRAM ${hlmRamOrigin} ${hlmAlgoSz}`);
 
   // Internal flash: FLM → HLM via flmToHlm(); error if HLM not found
   const mcuInfo = deviceName ? parseMcuCfg(deviceName, extPath) : null;
@@ -4083,21 +4114,22 @@ function buildHlmPreConfigCmds(
     }
   }
 
-  cmds.push(`ht_flags ${eraseMode}`);
-  cmds.push(`set WORKAREASIZE ${workAreaSz}`);
+  cmds.push(`ht_flags ${eraseMode}${verifyFlash ? ' verify' : ''}`);
+  cmds.push(`set WORKAREASIZE ${fullRamSz}`);
   return cmds;
 }
 
 /**
  * Build a flat OpenOCD args array suitable for a shell task.
- * Ensures `set WORKAREASIZE` is emitted BEFORE the target cfg file so that
- * HLMm0x.cfg / HLMm3x.cfg can read it at source-time.
+ * All preConfigCmds are emitted BEFORE the -f cfg files:
+ * - set WORKAREASIZE is read by HLMm0x.cfg/HLMm3x.cfg at source-time
+ * - hlm_SRAM/hlm_loader/ht_flags must also precede the cfg (per HT32-IDE doc)
  * (Cortex-Debug handles this automatically for launch.json via
  *  openOCDPreConfigLaunchCommands; here we must do it explicitly.)
  *
  * @param cfgFiles       [-f] config files in order: [interfaceCfg, targetCfg]
  * @param preConfigCmds  commands from buildHlmPreConfigCmds()
- * @param postCmds       commands to append after preConfigCmds
+ * @param postCmds       commands to append after cfg files
  * @param skipCmdFilter  optional predicate to skip certain preConfigCmds
  */
 function buildOpenOcdArgs(
@@ -4115,17 +4147,13 @@ function buildOpenOcdArgs(
   else if (debugLevel >= 4) { args.push('-d4'); }
   // level 2: no flag — OpenOCD default is already INFO
 
-  // set WORKAREASIZE must precede all -f cfg files
-  const workAreaCmd = preConfigCmds.find(c => /^set WORKAREASIZE\b/i.test(c));
-  if (workAreaCmd) args.push('-c', q(workAreaCmd));
-
-  for (const f of cfgFiles) args.push('-f', q(f));
-
+  // All preConfigCmds before -f cfg files
   for (const cmd of preConfigCmds) {
-    if (cmd === workAreaCmd) continue;
     if (skipCmdFilter?.(cmd)) continue;
     args.push('-c', q(cmd));
   }
+
+  for (const f of cfgFiles) args.push('-f', q(f));
 
   for (const cmd of postCmds) args.push('-c', q(cmd));
 
@@ -4193,6 +4221,8 @@ function generatePyocdFiles(
   internalFlashEnd: number, // from parseMcuCfg; used for RAM work area reference
   smartFlash: boolean,      // pyocd smart_flash: skip unchanged pages
   eraseMode: string,        // 'erase_chip' → chip / 'erase_sector' → sector
+  ramAlgoStart?: string,    // user override for RAM start address (empty = use 0x20000000)
+  ramAlgoSizeOverride?: string, // user override for RAM size (empty = use workAreaSize)
 ): string {
   // Derive a stable 8-char hex tag from outDir so each project gets its own signal file
   // without changing on every regeneration.
@@ -4247,14 +4277,27 @@ function generatePyocdFiles(
   }
 
 
-  const workAreaHex = `0x${workAreaSize.toString(16).toUpperCase()}`;
+  const toHexStr = (s: string) => {
+    if (s.startsWith('0x') || s.startsWith('0X')) return s.toUpperCase();
+    const n = parseInt(s, 16);
+    return isNaN(n) ? s : '0x' + n.toString(16).toUpperCase();
+  };
+  const workAreaHex = ramAlgoSizeOverride?.trim()
+    ? toHexStr(ramAlgoSizeOverride.trim())
+    : `0x${workAreaSize.toString(16).toUpperCase()}`;
+  const ramStartHex = ramAlgoStart?.trim()
+    ? toHexStr(ramAlgoStart.trim())
+    : '0x20000000';
+  const sizeSource = ramAlgoSizeOverride?.trim() ? 'user override' : 'from Settings.ini';
+  const startSource = ramAlgoStart?.trim() ? 'user override' : 'default';
   const pyLines = [
     '# coding: utf-8',
     'import os, zipfile, tempfile, logging',
     'from pyocd.core.memory_map import RamRegion, FlashRegion, RomRegion  # type: ignore',
     'LOG = logging.getLogger(__name__)',
     '',
-    `WORK_AREA_SIZE = ${workAreaHex}  # from Settings.ini`,
+    `WORK_AREA_SIZE = ${workAreaHex}  # ${sizeSource}`,
+    `WORK_AREA_START = ${ramStartHex}  # ${startSource}`,
     '',
     '_flm_cache = {}',
     '_flm_name_cache = {}  # temp path -> original FLM basename',
@@ -4318,11 +4361,11 @@ function generatePyocdFiles(
     '    try:',
     '        target = board.target',
     '        for r in list(target.memory_map.regions):',
-    '            if r.type.name == "RAM" and r.start == 0x20000000:',
+    '            if r.type.name == "RAM":',
     '                target.memory_map.remove_region(r)',
     '                break',
-    '        target.memory_map.add_region(RamRegion(name="RAM_WORK", start=0x20000000, length=WORK_AREA_SIZE))',
-    `        print(f"[pyocd_user] RAM work area limited to 0x{WORK_AREA_SIZE:X} bytes")`,
+    '        target.memory_map.add_region(RamRegion(name="RAM_WORK", start=WORK_AREA_START, length=WORK_AREA_SIZE))',
+    `        print(f"[pyocd_user] RAM work area: start=0x{WORK_AREA_START:08X} size=0x{WORK_AREA_SIZE:X}")`,
     ...entries,
     '    except Exception as e:',
     '        print("[pyocd_user] will_connect failed:", e)',
@@ -4366,7 +4409,6 @@ async function _doFindOrInstallPyocd(extPath: string): Promise<string | null | u
   // 1. Already in PATH?
   const inPath = await runCmd('pyocd --version', 5000);
   if (inPath.ok) {
-    logInfo('[pyOCD] found in PATH');
     return null;  // cache: permanent no-path state (cortex-debug finds it via PATH)
   }
 
@@ -4383,7 +4425,6 @@ async function _doFindOrInstallPyocd(extPath: string): Promise<string | null | u
   if (uvBinDir) {
     const pyocdExe = path.join(uvBinDir, 'pyocd.exe');
     if (fs.existsSync(pyocdExe)) {
-      logInfo(`[pyOCD] found via uv: ${pyocdExe}`);
       return pyocdExe;
     }
   }
@@ -4921,7 +4962,9 @@ async function generateTasksAndLaunchAndMakefile(
     const projSettings = readProjectSettings(path.join(bgParentDir, bg));
 
     if (projSettings.serverType !== 'pyocd') {
-      logInfo(vscode.l10n.t('Using OpenOCD: {0}', openocdExe));
+      if (openocdPathSetting) {
+        logInfo(vscode.l10n.t('Using OpenOCD: {0}', openocdPathSetting));
+      }
     }
 
     // Per-project interface cfg
@@ -5073,7 +5116,10 @@ async function generateTasksAndLaunchAndMakefile(
       bgDevice, bgRamOrigin, bgRamLength, extensionPath, undefined, enabledFlashLoaders,
       projSettings.adapterSerial, projSettings.adapterSpeed,
       projSettings.eraseMode,
-      EXT_ROOT
+      EXT_ROOT,
+      projSettings.ramAlgoStart,
+      projSettings.ramAlgoSize,
+      projSettings.verifyFlash !== false,
     );
     const bgPostConfigCmds = [
       ...(bgDevice ? [`set_expected_name ${bgDevice}`] : []),
@@ -5121,11 +5167,9 @@ async function generateTasksAndLaunchAndMakefile(
 
     if (projSettings.serverType === 'pyocd') {
       // pyOCD branch — cortex-debug manages pyocd-gdbserver lifecycle
-      const iniMap      = readSettingsIni(extensionPath);
-      const waPrefix    = (bgDevice ?? '').replace(/_[^_]+$/, '');
-      const pdscIram1   = bgDevice ? readPdscIram1(bgDevice, extensionPath) : undefined;
-      const workAreaSz  = (bgDevice ? iniMap[bgDevice] : undefined) ?? iniMap[waPrefix] ?? pdscIram1?.size ?? 0x20000;
-      const signalFile  = generatePyocdFiles(path.join(bgParentDir, bg), packPaths, enabledFlashLoaders, workAreaSz, bgInternalFlashEnd, projSettings.smartFlash, projSettings.eraseMode);
+      const { size: waSz } = resolveRamWorkArea(bgDevice, extensionPath);
+      const workAreaSz  = waSz ?? 0x20000;
+      const signalFile  = generatePyocdFiles(path.join(bgParentDir, bg), packPaths, enabledFlashLoaders, workAreaSz, bgInternalFlashEnd, projSettings.smartFlash, projSettings.eraseMode, projSettings.ramAlgoStart, projSettings.ramAlgoSize);
       const elfAbsPath  = bgExecutable.replace('${workspaceFolder}', root.replace(/\\/g, '/'));
       const [debugCfg, attachCfg] = buildPyocdServerConfigs({
         configName,
