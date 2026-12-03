@@ -16,7 +16,7 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 |---|------|------|
 | **1** | HT32 活動列圖示 | 點擊開啟 HT32 面板 |
 | **2** | 專案檔案樹 | 原始碼群組：右鍵可新增/移除檔案與群組 |
-| **3** | 工具列 | 快速操作按鈕：**編譯**、**清除建置輸出**、**燒錄**、**除錯**、**開啟設定** 等<br>工具列最右側的 **`···`（更多動作）** 按鈕內含 **建立專案**、**開啟專案**、**轉換 uVision 專案**、**轉換 HT32-IDE 專案** 與 **關閉專案** |
+| **3** | 工具列 | 快速操作按鈕：**編譯**、**清除建置輸出**、**燒錄**、**除錯**、**開啟設定** 等<br>工具列最右側的 **`···`（更多動作）** 按鈕內含 **建立專案**、**開啟專案**、**開啟最近的專案...**、**轉換 uVision 專案**、**轉換 HT32-IDE 專案** 與 **關閉專案** |
 | **4** | 編輯器 | 主程式碼編輯區：顯示任何開啟中的原始檔 |
 | **5** | Configuration Wizard 控制項 | 開啟含有 Configuration Wizard 語法的檔案時出現於右上角<br>**預覽圖示**：可直接開啟視覺化精靈<br>**Text Editor ▼** 下拉選單：可切換文字編輯器與精靈視圖 |
 | **6** | 底部面板 | **Problems**：編譯錯誤與警告<br>**Output**：擴充功能與除錯器 log<br>**Debug Console**：除錯輸出<br>**Terminal**：Make 編譯的原始輸出 |
@@ -33,12 +33,15 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 | **匯入 uVision** | 匯入 Keil `.uvprojx` / `.uvmpw` 專案；支援單一專案與多專案工作區 |
 | **匯入 HT32-IDE** | 匯入一個或多個 Eclipse CDT `.project`/`.cproject` 專案資料夾 |
 | **編譯 / 清除** | 一鍵或工具列按鈕；支援複合式 Post-Build 任務 |
+| **燒錄 / 清除 Flash** | 透過 pyOCD 或內建 OpenOCD 燒錄韌體或清除整顆 Flash；支援 CMSIS-DAP（e-Link32）、J-Link、ST-Link |
 | **除錯** | Cortex-Debug + pyOCD（預設）或內建 OpenOCD；支援 Flash & Debug 或 Attach 模式 |
-| **燒錄** | 透過 pyOCD 或內建 OpenOCD 燒錄韌體；支援 CMSIS-DAP（e-Link32）、J-Link、ST-Link |
-| **專案設定** | 提供編譯器旗標、除錯介面、Post-Build 指令的 WebView 設定面板 |
-| **專案檔案樹** | 原始碼群組檢視，支援新增/移除檔案與群組 |
+| **堆疊使用分析** | 除錯期間即時顯示堆疊用量；支援峰值水印追蹤 |
+| **專案設定** | 提供編譯器旗標、連結器選項、除錯介面、Post-Build 指令的 WebView 設定面板 |
+| **專案檔案樹** | 原始碼群組檢視，支援新增/移除檔案與群組；支援多專案 |
 | **設定精靈** | HT32 設定檔視覺化編輯器（`conf.h`、`usbdconf.h`、`startup.s`），相容 Keil 精靈語法 |
-| **Code Intelligence (C/C++)** | 自動設定 C/C++ IntelliSense：每個專案獨立的 include 路徑、定義與編譯器旗標 |
+| **Code Intelligence (C/C++)** | 透過 Microsoft C/C++ extension 自動設定 IntelliSense：每個專案獨立的 include 路徑、定義與編譯器旗標 |
+| **裝置套件管理** | 自動下載並安裝 HT32 DFP 套件以支援 pyOCD；啟動時自動檢查更新 |
+| **最近的專案** | 快速存取最近開啟的專案 |
 
 ---
 
@@ -133,7 +136,7 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 | 除錯 | 透過 pyOCD 或 OpenOCD 啟動 Cortex-Debug 除錯（Flash & Debug 或 Attach 模式） |
 | 清除建置輸出 | 刪除 `build/` 輸出目錄 |
 | 燒錄 | 燒錄韌體（不啟動除錯） |
-| 清除 Flash | 清除整顆晶片的 Flash（chip erase） |
+| 清除 Flash | 清除整顆晶片的 Flash |
 | 開啟設定 | 開啟專案設定 |
 | 產生編譯與除錯設定 | 重新產生 `tasks.json` 與 `launch.json` |
 
@@ -143,13 +146,12 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 |------|------|
 | 建立專案 | 開啟建立專案精靈 |
 | 開啟專案 | 開啟 `.ht32vs` 專案檔 |
-| *（分隔線）* | |
+| 開啟最近的專案... | 從曾開啟過的專案中選取 |
 | 轉換 uVision 專案 | 匯入 Keil `.uvprojx` / `.uvmpw` 專案 |
 | 轉換 HT32-IDE 專案 | 匯入一個或多個 Eclipse CDT `.project` 資料夾 |
-| *（分隔線）* | |
 | 關閉專案 | 關閉目前載入的專案 |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/more_actions.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/more_actions-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -178,7 +180,7 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 | 檔案 | 檔案設定...（排除編譯 / Execute-only / ROM region）、移除 / 刪除... |
 | Linker 檔案（`.ld`） | 移除 / 刪除... |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/12.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/12-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
 ---
 
 <br>
@@ -208,8 +210,8 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 
 當目前只有**一個**子專案，新增第二個時將提示輸入**多專案檔名**（預設為專案根目錄名稱）。確認後產生：
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/5-2.jpg" width="800" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/5-3.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/5-2-t.jpg" width="800" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/5-3-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
 
 | 檔案 | 內容 | 說明 |
 |------|------|------|
@@ -335,7 +337,7 @@ MyProject/                 ← 使用者命名的專案資料夾
 
 **轉換警告**（如 Keil 預編譯 `.lib` 無法用於 GCC 工具鏈）會顯示在 VS Code **問題（Problems）**面板中。
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/18.png" width="600" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/18-t.jpg" width="600" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > **工作區信任** — 若 VS Code 以受限模式開啟資料夾，擴充功能將顯示通知：*「This workspace is in Restricted Mode. Please trust the workspace to enable all features.」*，請點選 **Trust Workspace** 以啟用編譯與除錯功能。
 
@@ -746,7 +748,7 @@ int main(void) {
 | `HT32: 轉換 HT32-IDE 專案` | 匯入 Eclipse CDT `.project` |
 | `HT32: 編譯` | 執行建置任務 |
 | `HT32: 燒錄` | 燒錄韌體 |
-| `HT32: 清除 Flash` | 清除整顆晶片的 Flash（chip erase） |
+| `HT32: 清除 Flash` | 清除整顆晶片的 Flash |
 | `HT32: 除錯` | 啟動除錯工作階段 |
 | `HT32: 清除建置輸出` | 清除編譯輸出 |
 | `HT32: 開啟設定` | 開啟專案設定 |

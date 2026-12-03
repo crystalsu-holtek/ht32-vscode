@@ -265,6 +265,12 @@
         "command": "ht32.refreshProjectTree",
         "category": "HT32",
         "title": "%ht32.command.refreshProjectTree.title%"
+      },
+      {
+        "command": "ht32.openRecentProjectMenu",
+        "category": "HT32",
+        "title": "%ht32.command.openRecentProjectMenu.title%",
+        "icon": "$(history)"
       }
     ],
     "configuration": {
@@ -522,6 +528,11 @@
           "command": "ht32.clearRecentProjects",
           "when": "view == ht32RecentView",
           "group": "navigation"
+        },
+        {
+          "command": "ht32.openRecentProjectMenu",
+          "when": "view == ht32ProjectView && ht32.hasRecent",
+          "group": "1_project@3"
         }
       ]
     },

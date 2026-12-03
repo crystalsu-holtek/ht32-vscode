@@ -330,7 +330,6 @@ export async function activate(ctx: vscode.ExtensionContext) {
     setTimeout(() => vscode.commands.executeCommand('workbench.trust.manage'), 500);
   }
 
-  setTimeout(() => ensureCppTools().catch(() => {}), 3000);
 
   if (ctx.globalState.get('ht32.focusOnActivate')) {
     ctx.globalState.update('ht32.focusOnActivate', false);
@@ -595,6 +594,25 @@ export async function activate(ctx: vscode.ExtensionContext) {
       await vscode.commands.executeCommand('setContext', 'ht32.hasRecent', false);
       _recentTree?.refresh();
     }),
+    vscode.commands.registerCommand('ht32.openRecentProjectMenu', async () => {
+      const recents = pruneRecentProjects(ctx);
+      if (recents.length === 0) {
+        vscode.window.showInformationMessage(vscode.l10n.t('No recent projects.'));
+        return;
+      }
+      const items = recents.map(p => ({
+        label:       path.basename(p, '.ht32vs'),
+        description: path.dirname(p),
+        filePath:    p,
+      }));
+      const sel = await vscode.window.showQuickPick(items, {
+        placeHolder: vscode.l10n.t('Select a recent project to open'),
+        matchOnDescription: true,
+      });
+      if (!sel) return;
+      await addRecentProject(ctx, sel.filePath);
+      await openHt32vsFile(ctx, tree, sel.filePath);
+    }),
     vscode.commands.registerCommand('ht32.renameProjectFile', async () => {
       const root = currentWsRoot();
       if (!root) return;
@@ -669,8 +687,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
         // First time going multi-project: prompt for workspace file name
         const defaultName = path.basename(path.dirname(parent));
         const wsName = await showInputDialog({
-          title: 'Multi-Project File Name',
-          prompt: 'Enter a name for the multi-project file',
+          title: vscode.l10n.t('Multi-Project File Name'),
+          prompt: vscode.l10n.t('Enter a name for the multi-project file'),
           value: defaultName,
           placeHolder: defaultName,
         });
@@ -1274,19 +1292,6 @@ async function handlePyocdDisconnect(session: vscode.DebugSession): Promise<void
     }
   } else {
     await vscode.debug.stopDebugging(session);
-  }
-}
-
-async function ensureCppTools(): Promise<void> {
-  const installed = vscode.extensions.all.some(e => e.id === 'ms-vscode.cpptools');
-  if (installed) return;
-  const install = vscode.l10n.t('Install C/C++ Extension');
-  const choice = await vscode.window.showInformationMessage(
-    vscode.l10n.t('The Microsoft C/C++ extension (ms-vscode.cpptools) is required for IntelliSense. Install it now?'),
-    install
-  );
-  if (choice === install) {
-    await vscode.commands.executeCommand('workbench.extensions.installExtension', 'ms-vscode.cpptools');
   }
 }
 
@@ -2082,8 +2087,9 @@ async function ensureAdapterReady(
   const adapters = await scanAdapters(debugInterface);
   if (stored) {
     if (adapters.some(a => a.serial === stored)) return { serial: stored, changed: false };
-    // Stale serial: clear silently and fall through to multi-adapter check
+    // Stale serial: clear and regenerate tasks to remove old --probe from tasks.json
     writeProjectSettings(bgDir, { ...projSettings, adapterSerial: '' });
+    generateTasksAndLaunchAndMakefile(wsRoot).catch(() => {});
   }
   if (adapters.length <= 1) return { serial: '', changed: false };
 
@@ -2100,7 +2106,7 @@ async function ensureAdapterReady(
     const fresh = readProjectSettings(bgDir);
     writeProjectSettings(bgDir, { ...fresh, adapterSerial: sel.serial });
     // Regenerate tasks/launch in background — caller uses in-memory config for this run
-    generateTasksAndLaunchAndMakefile(wsRoot).catch(() => { /* ignore */ });
+    generateTasksAndLaunchAndMakefile(wsRoot).catch(() => {});
   }
   return { serial: sel.serial, changed: !!sel.serial };
 }
@@ -2568,8 +2574,8 @@ function addNewProjectCommand(ctx: vscode.ExtensionContext, tree: ProjectTreePro
         if (existing.length === 1) {
           const defaultName = path.basename(lockedFolder);
           const name = await showInputDialog({
-            title: 'Multi-Project File Name',
-            prompt: 'Enter a name for the multi-project file',
+            title: vscode.l10n.t('Multi-Project File Name'),
+            prompt: vscode.l10n.t('Enter a name for the multi-project file'),
             value: defaultName,
             placeHolder: defaultName,
           });
@@ -6040,7 +6046,6 @@ function ldRomRegions(buildGenDir: string, meta: Meta): Array<{ name: string; or
 
 /** ====== Recent Projects ====== */
 const RECENT_KEY = 'ht32.recentProjects';
-const RECENT_MAX = 10;
 
 
 async function removeRecentProject(ctx: vscode.ExtensionContext, folderPath: string): Promise<void> {
@@ -6053,7 +6058,7 @@ async function removeRecentProject(ctx: vscode.ExtensionContext, folderPath: str
 async function addRecentProject(ctx: vscode.ExtensionContext, folderPath: string): Promise<void> {
   const list = (ctx.globalState.get<string[]>(RECENT_KEY, [])).filter(p => !pathEq(p, folderPath));
   list.unshift(folderPath);
-  await ctx.globalState.update(RECENT_KEY, list.slice(0, RECENT_MAX));
+  await ctx.globalState.update(RECENT_KEY, list);
   await vscode.commands.executeCommand('setContext', 'ht32.hasRecent', true);
   _recentTree?.refresh();
 }
@@ -6748,22 +6753,24 @@ async function _doExtractDfpPacks(extPath: string): Promise<void> {
   clearSvdCache();
 }
 
-/** Download and extract missing DFP packs from Holtek's website. */
-async function updateDevicePacks(extPath: string, showProgress: boolean): Promise<boolean> {
+/** Query Holtek.pidx and return packs that have a newer version than what is locally installed.
+ *  Returns null on network / parse error. */
+async function findOutdatedDfpPacks(
+  extPath: string,
+  showError: boolean,
+): Promise<{ name: string; download_url: string; version: string }[] | null> {
   const dfpDir = path.join(extPath, 'dfp');
-  fs.mkdirSync(dfpDir, { recursive: true });
-
-  // Fetch latest pack list from Holtek.pidx.
   let pidxList: { name: string; download_url: string; version: string }[];
   try { pidxList = await fetchHoltekPidx(); }
   catch (e: any) {
     logError(`[DFP] fetchHoltekPidx failed: ${e?.message ?? e}`);
-    return false;
+    if (showError) vscode.window.showWarningMessage(vscode.l10n.t('HT32: Could not retrieve pack list from Holtek. Check Output for details.'));
+    return null;
   }
   if (pidxList.length === 0) {
     logError('[DFP] fetchHoltekPidx returned no entries — check Holtek.pidx structure or network.');
-    if (showProgress) vscode.window.showWarningMessage(vscode.l10n.t('HT32: Could not retrieve pack list from Holtek. Check Output for details.'));
-    return false;
+    if (showError) vscode.window.showWarningMessage(vscode.l10n.t('HT32: Could not retrieve pack list from Holtek. Check Output for details.'));
+    return null;
   }
 
   const latestByName = new Map<string, { name: string; download_url: string; version: string }>();
@@ -6775,8 +6782,6 @@ async function updateDevicePacks(extPath: string, showProgress: boolean): Promis
   }
 
   const localFiles = fs.existsSync(dfpDir) ? fs.readdirSync(dfpDir) : [];
-
-  // Build map of local latest version per pack name.
   const localLatestByName = new Map<string, string>();
   for (const n of localFiles) {
     const m = /^Holtek\.(.+?)\.([\d.]+)\.pack$/i.exec(n);
@@ -6786,12 +6791,20 @@ async function updateDevicePacks(extPath: string, showProgress: boolean): Promis
     if (!cur || semverCmp(version, cur) > 0) localLatestByName.set(packName, version);
   }
 
-  // Only download if Holtek has a newer version than what is already local.
-  const missing = [...latestByName.values()].filter(f => {
+  return [...latestByName.values()].filter(f => {
     if (fs.existsSync(path.join(dfpDir, f.name))) return false;
     const localV = localLatestByName.get(f.name.match(/^Holtek\.(.+?)\.([\d.]+)\.pack$/i)![1]);
     return !localV || semverCmp(f.version, localV) > 0;
   });
+}
+
+async function downloadOutdatedPacks(
+  extPath: string,
+  missing: { name: string; download_url: string; version: string }[],
+  showProgress: boolean,
+): Promise<boolean> {
+  const dfpDir = path.join(extPath, 'dfp');
+  fs.mkdirSync(dfpDir, { recursive: true });
   if (missing.length === 0) { logInfo(vscode.l10n.t('[DFP] All packs up to date.')); return true; }
 
   const run = async (progress?: vscode.Progress<{ message?: string; increment?: number }>) => {
@@ -6831,13 +6844,40 @@ async function updateDevicePacks(extPath: string, showProgress: boolean): Promis
   return run();
 }
 
-/** Background check for DFP pack updates (24h cooldown). */
+async function updateDevicePacks(extPath: string, showProgress: boolean): Promise<boolean> {
+  const missing = await findOutdatedDfpPacks(extPath, showProgress);
+  if (missing === null) return false;
+  return downloadOutdatedPacks(extPath, missing, showProgress);
+}
+
+/** Background check for DFP pack updates (24h cooldown).
+ *  First install (no packs present): auto-downloads with progress bar.
+ *  Subsequent runs: prompts the user before downloading. */
 async function checkDfpPackUpdatesInBackground(extPath: string, ctx: vscode.ExtensionContext): Promise<void> {
   const lastCheck = ctx.globalState.get<number>('ht32.dfpLastCheck', 0);
   if (Date.now() - lastCheck < DFP_CHECK_COOLDOWN_MS) return;
-  const ok = await updateDevicePacks(extPath, false).catch(() => false);
-  // Update timestamp even on empty pidxList to avoid hammering the server on every startup.
+  // Update timestamp first to avoid hammering the server on every startup even on network error.
   await ctx.globalState.update('ht32.dfpLastCheck', Date.now());
+
+  const extDfpDir = path.join(extPath, 'dfp');
+  const hasAnyPack = fs.existsSync(extDfpDir) && fs.readdirSync(extDfpDir).some(f => /\.pack$/i.test(f));
+
+  if (!hasAnyPack) {
+    // First install: download automatically (show error if network unavailable).
+    await updateDevicePacks(extPath, true);
+    return;
+  }
+
+  const outdated = await findOutdatedDfpPacks(extPath, false).catch(() => null);
+  if (!outdated || outdated.length === 0) return;
+
+  const choice = await vscode.window.showInformationMessage(
+    vscode.l10n.t('HT32: {0} device pack update(s) available.', outdated.length),
+    vscode.l10n.t('Update Now'),
+  );
+  if (choice === vscode.l10n.t('Update Now')) {
+    await downloadOutdatedPacks(extPath, outdated, true);
+  }
 }
 
 function fetchMarketplaceVersion(extensionId: string): Promise<string> {

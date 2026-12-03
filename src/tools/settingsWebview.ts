@@ -751,7 +751,8 @@ function buildHtml(
   const commonSection = buildCommonSection(machine, detectedGccPath);
 
   const isSingleProject = bgDirs.length === 1;
-  const projSections = bgDirs.length > 0
+
+  const projSectionHtmls = bgDirs.length > 0
     ? bgDirs.map((bg, i) => buildProjectSection(
         bg.name,
         projectNamesByBg[bg.name] ?? bg.name,
@@ -763,7 +764,22 @@ function buildHtml(
         linkerScriptsByBg[bg.name] ?? DEFAULT_LINKER_SCRIPTS,
         isSingleProject ? commonSection : null,
         ramAlgoAutoByBg?.[bg.name]
-      )).join('\n')
+      ))
+    : null;
+
+  const esc2 = (s: string) => s.replace(/'/g, "\\'");
+  const projSelector = (!isSingleProject && projSectionHtmls) ? `
+<div class="tab-bar" style="margin-bottom:0">
+  ${bgDirs.map((bg, i) => `<button class="tab-btn${i === 0 ? ' active' : ''}" id="projSelBtn-${esc(bg.name)}" onclick="switchProject('${esc2(bg.name)}')">${esc(projectNamesByBg[bg.name] ?? bg.name)}</button>`).join('')}
+  <button class="tab-btn" id="projSelBtn-__common" onclick="switchToCommon()">${vscode.l10n.t('Common')}</button>
+</div>` : '';
+
+  const projSections = projSectionHtmls
+    ? (isSingleProject
+        ? projSectionHtmls[0]
+        : bgDirs.map((bg, i) =>
+            `<div id="proj-container-${esc(bg.name)}" style="${i === 0 ? '' : 'display:none'}">${projSectionHtmls[i]}</div>`
+          ).join('\n'))
     : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:8px 0 16px">
   ${vscode.l10n.t('No converted project found in the workspace. Convert a .uvprojx/.uvmpw first, then reopen this panel.')}
 </p>` + buildProjectSection('', '', '', DEFAULT_PROJECT_SETTINGS, [], availableFlms, '', [], null);
@@ -933,9 +949,11 @@ function buildHtml(
 
 ${saveCancelBar(true)}
 
+${projSelector}
+
 ${projSections}
 
-${isSingleProject ? '' : buildCommonTabWrapper(commonSection)}
+${isSingleProject ? '' : `<div id="ht32-common-panel" style="display:none">${commonSection}</div>`}
 
 ${saveCancelBar(false)}
 
@@ -1253,6 +1271,32 @@ function switchTab(bgName, tab) {
       if (btn)   btn.classList.toggle('active', t === tab);
     });
   });
+}
+
+function switchProject(bgName) {
+  BG_NAMES.forEach(function(bg) {
+    var el  = document.getElementById('proj-container-' + bg);
+    var btn = document.getElementById('projSelBtn-' + bg);
+    if (el)  el.style.display = bg === bgName ? '' : 'none';
+    if (btn) btn.classList.toggle('active', bg === bgName);
+  });
+  var commonPanel = document.getElementById('ht32-common-panel');
+  if (commonPanel) commonPanel.style.display = 'none';
+  var commonBtn = document.getElementById('projSelBtn-__common');
+  if (commonBtn) commonBtn.classList.remove('active');
+}
+
+function switchToCommon() {
+  BG_NAMES.forEach(function(bg) {
+    var el  = document.getElementById('proj-container-' + bg);
+    var btn = document.getElementById('projSelBtn-' + bg);
+    if (el)  el.style.display = 'none';
+    if (btn) btn.classList.remove('active');
+  });
+  var commonPanel = document.getElementById('ht32-common-panel');
+  if (commonPanel) commonPanel.style.display = '';
+  var commonBtn = document.getElementById('projSelBtn-__common');
+  if (commonBtn) commonBtn.classList.add('active');
 }
 
 function onDebugInterfaceChange(bgName) {
@@ -1903,13 +1947,6 @@ ${commonHtml !== null ? `<div class="tab-panel" id="${p}tab_common">${commonHtml
 ${wrapClose}`;
 }
 
-function buildCommonTabWrapper(commonHtml: string): string {
-  return `
-<div class="tab-bar">
-  <button class="tab-btn active" style="cursor:default;pointer-events:none">${vscode.l10n.t('Common')}</button>
-</div>
-<div class="tab-panel active">${commonHtml}</div>`;
-}
 
 /** Common settings section (Toolchain + Build Before Debug) — above all project sections */
 function buildCommonSection(machine: MachineSettings, detectedGccPath?: string): string {

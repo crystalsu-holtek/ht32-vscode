@@ -16,7 +16,7 @@ A VS Code extension for **Holtek HT32** series Cortex-M microcontrollers (M0+/M3
 |---|------|-------------|
 | **1** | HT32 Activity Bar icon | Click to open the HT32 panel |
 | **2** | Project File Tree | Source groups: add/remove files and groups via right-click |
-| **3** | Toolbar | Quick-access buttons: **Build**, **Clean**, **Download**, **Debug**, **Settings**, and more<br>The **`···` (More Actions)** button at the right end of the toolbar also contains **Create Project**, **Open Project**, **Convert uVision Project**, **Convert HT32-IDE Projects**, and **Close Project** |
+| **3** | Toolbar | Quick-access buttons: **Build**, **Clean**, **Download**, **Debug**, **Settings**, and more<br>The **`···` (More Actions)** button at the right end of the toolbar also contains **Create Project**, **Open Project**, **Open Recent Project...**, **Convert uVision Project**, **Convert HT32-IDE Projects**, and **Close Project** |
 | **4** | Editor | Main code editor: displays any open source file |
 | **5** | Configuration Wizard controls | Visible in the top-right when a file containing Configuration Wizard syntax is open<br>**Preview icon**: opens the visual wizard directly<br>**Text Editor ▼** dropdown: switches between text editor and wizard view |
 | **6** | Bottom panels | **Problems**: build errors and warnings<br>**Output**: extension and debugger logs<br>**Debug Console**: debug session output<br>**Terminal**: raw build output from Make |
@@ -33,12 +33,15 @@ A VS Code extension for **Holtek HT32** series Cortex-M microcontrollers (M0+/M3
 | **Convert uVision** | Import Keil `.uvprojx` / `.uvmpw` projects; single-project and multi-project workspace both supported |
 | **Convert HT32-IDE** | Import one or more Eclipse CDT `.project`/`.cproject` project folders |
 | **Build / Clean** | One-click or toolbar buttons; compound post-build task support |
+| **Download / Erase Flash** | Download firmware or erase the entire chip flash via pyOCD or bundled OpenOCD; supports CMSIS-DAP (e-Link32), J-Link, ST-Link |
 | **Debug** | Cortex-Debug + pyOCD (default) or bundled OpenOCD; Flash & Debug or Attach mode |
-| **Download** | Download firmware via pyOCD or bundled OpenOCD; supports CMSIS-DAP (e-Link32), J-Link, ST-Link |
-| **Project Settings** | WebView panel for compiler flags, debug interface, post-build commands |
-| **Project File Tree** | Source groups view with add/remove files and groups |
+| **Stack Usage Analysis** | Real-time stack usage panel during debug sessions; peak watermark tracking |
+| **Project Settings** | WebView panel for compiler flags, linker options, debug interface, post-build commands |
+| **Project File Tree** | Source groups view with add/remove files and groups; multi-project support |
 | **Configuration Wizard** | Visual editor for HT32 config files (`conf.h`, `usbdconf.h`, `startup.s`) — Keil-compatible wizard syntax |
-| **Code Intelligence (C/C++)** | Automatic C/C++ IntelliSense: include paths, defines, and compiler flags auto-configured per project |
+| **Code Intelligence (C/C++)** | Automatic IntelliSense via the Microsoft C/C++ extension: include paths, defines, and compiler flags auto-configured per project |
+| **Device Pack Management** | Auto-download and install HT32 DFP packs for pyOCD support; update check on startup |
+| **Recent Projects** | Quick access to recently opened projects |
 
 ---
 
@@ -143,10 +146,9 @@ The **`···` (More Actions)** menu also contains:
 |------|--------|
 | Create Project | Open the Create Project wizard |
 | Open Project | Open a `.ht32vs` project file |
-| *(separator)* | |
+| Open Recent Project... | Pick from previously opened projects |
 | Convert uVision Project | Import a Keil `.uvprojx` / `.uvmpw` project |
 | Convert HT32-IDE Projects | Import one or more Eclipse CDT `.project` folders |
-| *(separator)* | |
 | Close Project | Close the currently loaded project |
 
 <img src="media/more_actions.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
