@@ -1878,16 +1878,16 @@ ${autoLoaders.length > 0 ? `
     ${vscode.l10n.t('Use newlib-nano (<code>--specs=nano.specs</code>)')}
   </label>
   <label class="checkbox-row">
+    <input type="checkbox" id="${id('useNosysSpec')}" ${s.useNosys ? 'checked' : ''}>
+    ${vscode.l10n.t('Do not use syscalls (<code>--specs=nosys.specs</code>)')}
+  </label>
+  <label class="checkbox-row">
     <input type="checkbox" id="${id('printfFloat')}" ${s.printfFloat ? 'checked' : ''}>
     ${vscode.l10n.t('Use float with nano printf (<code>-u _printf_float</code>)')}
   </label>
   <label class="checkbox-row">
     <input type="checkbox" id="${id('scanfFloat')}" ${s.scanfFloat ? 'checked' : ''}>
     ${vscode.l10n.t('Use float with nano scanf (<code>-u _scanf_float</code>)')}
-  </label>
-  <label class="checkbox-row">
-    <input type="checkbox" id="${id('useNosysSpec')}" ${s.useNosys ? 'checked' : ''}>
-    ${vscode.l10n.t('Do not use syscalls (<code>--specs=nosys.specs</code>)')}
   </label>
 </div>
 <div class="row">

@@ -317,7 +317,7 @@ For `.uvmpw`, **all sub-projects are converted at once**, each into its own fold
     │   ├── tasks.json
     │   ├── launch.json
     │   └── settings.json
-    ├── GNU_ARM/           ← shared: startup .s, linker script, ht32_op.c, syscalls.c, ht32_stack_analysis.c
+    ├── GNU_ARM/           ← shared: startup .s, linker script, ht32_op.c, ht32_stack_analysis.c
     ├── Project_IAP/       ← named from uvprojx filename
     │   ├── Makefile
     │   ├── compile_commands.json
@@ -334,7 +334,7 @@ For `.uvmpw`, **all sub-projects are converted at once**, each into its own fold
 
 Conversion warnings (e.g. prebuilt `.lib` files that cannot be used with GCC) appear in the VS Code **Problems** panel.
 
-<img src="media/18.png" width="600" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="media/18.jpg" width="600" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > **Workspace Trust** — If VS Code opens the folder in Restricted Mode, the extension will show a notification: *"This workspace is in Restricted Mode. Please trust the workspace to enable all features."* Click **Trust Workspace** to enable build and debug.
 
@@ -460,10 +460,44 @@ A floating toolbar appears at the top of the screen when a debug session is acti
 
 ---
 
+<img src="media/23.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+---
+
 ### Breakpoints
 
 - **Click** on the left of a line number to set a breakpoint (red dot); click again to remove it
-- **Conditional breakpoint**: Right-click the red dot → **Edit Breakpoint** to enter a trigger condition (e.g. `i == 10`)
+- Cortex-M's FPB unit provides a limited number of hardware breakpoints — **maximum 4** on HT32M0 series. Keep the number of active breakpoints in Flash to 4 or fewer; exceeding this limit may prevent debugging from starting or cause breakpoints not to trigger.
+- **Conditional breakpoint**: Right-click the red dot → **Edit Breakpoint** to enter a trigger condition. The expression is evaluated in the **execution context at the breakpoint location** — only variables visible there (locals, globals) can be used. Examples: `count >= 100`, `buf[0] != 0`, `gFlag == 1`
+- **Assembly-level breakpoint**: Click the gutter of any instruction in the Disassembly View to set a breakpoint at that instruction address
+- **Address-level breakpoint**: Enter a GDB command in the **Debug Console**, e.g. `break *0x08001234`
+
+#### Edit Breakpoint Options
+
+Right-click any breakpoint (red dot) → **Edit Breakpoint** to choose one of four modes:
+
+| Mode | Description |
+|------|-------------|
+| **Expression** | Breaks only when the condition is true, e.g. `input == 3`, `count >= 100`. In high-frequency code (tight loops, ISRs) the MCU halts on every hit to evaluate the condition, which can slow execution or trigger a Watchdog reset |
+| **Hit Count** | Breaks on the Nth hit. Supports `N`, `>= N`, `<= N`, `< N`, `> N` |
+| **Log Message** | Prints a fixed string to the Debug Console (`{}` variable interpolation is not supported). The MCU still briefly halts to output the message, so timing is affected |
+| **Wait for Breakpoint** | Not supported by Cortex-Debug — has no effect |
+
+> The last mode set takes precedence — a later setting overrides the earlier one.
+
+---
+
+#### Data Breakpoints (Watchpoints)
+
+Right-click any local or global variable in the **VARIABLES** panel to set a data access breakpoint:
+
+| Option | Description |
+|--------|-------------|
+| **Break on Value Read** | Breaks when the variable is read |
+| **Break on Value Change** | Breaks when the variable is written and its value changes |
+| **Break on Value Access** | Breaks on any read or write |
+
+<img src="media/24.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -472,14 +506,42 @@ A floating toolbar appears at the top of the screen when a debug session is acti
 The **WATCH** section in the Run & Debug panel lets you monitor any expression:
 
 1. Click **＋**
-2. Enter a variable name or C expression (e.g. `myVar`, `buf[0]`, `*(uint32_t*)0x20000000`)
+2. Enter a variable name or C expression (see examples below)
 3. Values update automatically each time the debugger halts
+
+**Common expression examples:**
+
+| Expression | Description |
+|------------|-------------|
+| `myVar` | A plain variable |
+| `buf[3]` | 4th element of an array |
+| `ptr->field` | Member via pointer |
+| `*(uint32_t*)0x20000000` | Read a value at a specific memory address |
+| `sizeof(myStruct)` | Byte size of a type or variable |
+
+<img src="media/25-1.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+**Switch display format (format specifier suffix):**
+
+When adding or editing an expression in the **WATCH** panel, append a comma and a format character after the variable name:
+
+| Format | Syntax |
+|--------|--------|
+| Hexadecimal | `var,h` or `var,x` |
+| Binary | `var,b` (some GDB versions support `var,t`) |
+| Decimal | `var,d` |
+
+<img src="media/25-2.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
 ### Memory View
 
-Click **＋** in the **MEMORY** panel to add a memory window. Two prompts appear in sequence:
+**MEMORY** is a tab in the bottom panel (alongside Terminal and Problems). If it is not visible, right-click anywhere on the bottom panel tab bar and check **MEMORY** in the list.
+
+<img src="media/26-1.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+Click **＋** in the **MEMORY** panel to add a memory window. Two input boxes appear in sequence **at the top of the VS Code window**:
 
 | Step | Prompt | Input | Example |
 |------|--------|-------|---------|
@@ -488,6 +550,8 @@ Click **＋** in the **MEMORY** panel to add a memory window. Two prompts appear
 
 > **Note:** The second prompt asks for the **display length** (how many bytes to show), not a second address.  
 > You can enter a decimal (`256`), hex (`0x100`), or a C-expression (`sizeof(myBuf)`, `MY_BUF_SIZE`) — Cortex-Debug evaluates the expression via the debugger to determine the display range.
+
+<img src="media/26-2.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 **Switch display format:** Use the toolbar above the Memory View to change data width:
 
@@ -498,7 +562,13 @@ Click **＋** in the **MEMORY** panel to add a memory window. Two prompts appear
 | `4` | Word | 32-bit per cell |
 | `8` | DWord | 64-bit per cell |
 
+
+<img src="media/26-3.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+
 **Remove a memory window:** Click the **×** next to the Memory View title.
+
+<img src="media/26-4.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -511,20 +581,14 @@ The **PERIPHERALS** panel lists all MCU peripheral registers based on the SVD fi
 When you expand an IP node, Cortex-Debug immediately tries to read all of its registers. If the firmware has not yet enabled the clock for that IP, the hardware denies the access and the Output panel shows:
 
 ```
-Error: Failed to read memory at 0x4xxxxxxx
+Read memory error: Unable to read memory. (from data-read-memory-bytes "0x4xxxxxxx" 32)
 ```
 
 **Cause:** Every HT32 IP has an independent APB/AHB clock gate. While the clock is off, the memory-mapped registers of that IP cannot be read.
 
-**How to handle it:**
+**Fix:** Make sure the firmware has enabled the IP clock before expanding the node.
 
-| Situation | Action |
-|-----------|--------|
-| Firmware has not yet reached clock initialization | Let execution pass `RCU_APBxPeripClockConfig(RCU_APBx_Periph_XXX, ENABLE)` before expanding the node |
-| You don't need to inspect this IP | **Collapse** the node to stop the repeated error messages |
-| You want to inspect the IP from the start | Enable the IP clock at the top of `main()`, or set a breakpoint at the clock init call and expand the node after halting there |
-
-> This is normal hardware behavior — it is not a bug in the debugger or the extension.
+<img src="media/27.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -532,11 +596,22 @@ Error: Failed to read memory at 0x4xxxxxxx
 
 The **CALL STACK** panel shows the current function call chain. Click any frame to jump to that location in the editor and inspect its local variables.
 
+<img src="media/28.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
 ---
 
 ### Disassembly
 
-Right-click in the code editor → **Open Disassembly View** to see the corresponding assembly instructions. Useful when stepping at the instruction level with Step Into.
+The Disassembly View shows assembly instructions at the current PC position. It can be opened from two places:
+
+- **Code editor**: Right-click anywhere in source code → **Open Disassembly View**
+- **Call Stack panel**: Right-click any stack frame → **Open Disassembly View**
+
+> **Important:** Regardless of where you open it from, the Disassembly View always jumps to the **current PC position** — not to the location you right-clicked.
+
+Use **Step Into** (F11) to step at the assembly instruction level.
+
+<img src="media/29.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -584,7 +659,7 @@ Without both steps the **Peak Usage** row shows a reminder instead of a value.
 
 ## Project Settings
 
-Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
+Open via the **[Settings]** button in the HT32 toolbar. The panel has four tabs.
 
 ### Compiler Tab
 
@@ -595,13 +670,13 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 | Float ABI | `soft` (M0/M3) / `softfp` / `hard` (M4F) |
 | FPU | `none` / `fpv4-sp-d16` (M4F) / `fpv5-sp-d16` (M7) / `fpv5-d16` (M7) |
 | LTO | Enable `-flto` |
-| Include Paths | All `-I` paths written to `includes.list` — auto-populated at conversion; add extra paths here |
 | C Defines | Preprocessor defines written to `defines.list` — auto-populated at conversion; add extra defines here |
 | ASM Defines | Assembler preprocessor defines written to `adefines.list` — auto-populated at conversion; add extra defines here |
+| Include Paths | All `-I` paths written to `includes.list` — auto-populated at conversion; add extra paths here |
 | Extra CFLAGS | Additional compiler flags, e.g. `-DDEBUG` |
 
-<img src="media/15-1.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
-<img src="media/15-2.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="media/15-1.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="media/15-2.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -612,7 +687,7 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 | Setting | Options |
 |---------|---------|
 | Dead Code Elimination | Enable `-ffunction-sections -fdata-sections -Wl,--gc-sections` (default: on) — removes unused functions and data at link time |
-| C Runtime Library | `nano` (newlib-nano) / `nosys` — can combine both |
+| C Runtime Library | `nano` (newlib-nano) / `nosys` (no syscalls) — can combine both |
 | printf float | Enable floating-point printf (`-u _printf_float`) |
 | scanf float | Enable floating-point scanf (`-u _scanf_float`) |
 | Libraries (-l) | Library names to link. Enter the name without the `lib` prefix, e.g. `MyDSP` → GCC looks for `libMyDSP.a` in the search paths. To add a prebuilt `.a` file directly (bypassing search paths), right-click a group in the TreeView and choose **Add Files to Group**. |
@@ -628,8 +703,10 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 
 ### Debugger Tab
 
-| Setting | Options |
-|---------|---------|
+#### Debugger
+
+| Setting | Description |
+|---------|-------------|
 | **Debug Server** | **`PyOCD`** (default) / `OpenOCD` |
 | Debug Interface | `CMSIS-DAP` (e-Link32) / `J-Link` / `ST-Link` |
 | Adapter Serial | Specify probe serial (blank = auto) |
@@ -637,15 +714,21 @@ Open via the **Settings** button in the HT32 toolbar. The panel has four tabs.
 | Debug Level | 1–4 = increasing verbosity (default 1) |
 | DFP Path | Custom DFP path for SVD auto-detection |
 | SVD File | Peripheral register SVD file (blank = auto-detect) |
+
+<img src="media/16.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+#### Flash Loaders
+
+| Setting | Description |
+|---------|-------------|
 | Erase Mode | `erase_sector` (default) / `erase_chip` |
 | Reset After Download | Reset and run MCU after flash download (default: on); uncheck to leave MCU halted |
 | Verify After Flash Write | (OpenOCD only) Read back flash contents after programming and verify they match the firmware (default: off) |
 | Smart Flash | (PyOCD only) Skip unchanged pages for faster repeated download |
 | RAM for Algorithm | Override the RAM address and size used by the flash programming algorithm; leave blank to use device defaults |
-| Flash Loaders | Add external flash loaders (e.g. SPI Flash) |
+| Extra Loader | Add extra flash loaders (e.g. SPI Flash) |
 
 <img src="media/17.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
-<img src="media/16.png" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > When using J-Link with OpenOCD on Windows, the WinUSB driver is required. After switching, SEGGER tools (Keil, J-Flash) will no longer recognize J-Link; reinstall SEGGER J-Link Software to restore. pyOCD works with the original factory driver — no driver changes needed.
 
@@ -770,3 +853,5 @@ See `THIRD_PARTY_LICENSES.md` for license information for bundled and auto-insta
 ## License
 
 Proprietary — see `LICENSE`
+
+

@@ -32,11 +32,11 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 | **建立新專案** | 精靈式專案產生器，支援 HT32 FWLib（標準系列與 49x 系列） |
 | **匯入 uVision** | 匯入 Keil `.uvprojx` / `.uvmpw` 專案；支援單一專案與多專案工作區 |
 | **匯入 HT32-IDE** | 匯入一個或多個 Eclipse CDT `.project`/`.cproject` 專案資料夾 |
-| **編譯 / 清除** | 一鍵或工具列按鈕；支援複合式 Post-Build 任務 |
+| **編譯 / 清除** | 一鍵或工具列按鈕；支援複合式建置後任務 |
 | **燒錄 / 清除 Flash** | 透過 pyOCD 或內建 OpenOCD 燒錄韌體或清除整顆 Flash；支援 CMSIS-DAP（e-Link32）、J-Link、ST-Link |
 | **除錯** | Cortex-Debug + pyOCD（預設）或內建 OpenOCD；支援 Flash & Debug 或 Attach 模式 |
 | **堆疊使用分析** | 除錯期間即時顯示堆疊用量；支援峰值水印追蹤 |
-| **專案設定** | 提供編譯器旗標、連結器選項、除錯介面、Post-Build 指令的 WebView 設定面板 |
+| **專案設定** | 提供編譯器旗標、連結器選項、除錯介面、建置後指令的 WebView 設定面板 |
 | **專案檔案樹** | 原始碼群組檢視，支援新增/移除檔案與群組；支援多專案 |
 | **設定精靈** | HT32 設定檔視覺化編輯器（`conf.h`、`usbdconf.h`、`startup.s`），相容 Keil 精靈語法 |
 | **Code Intelligence (C/C++)** | 透過 Microsoft C/C++ extension 自動設定 IntelliSense：每個專案獨立的 include 路徑、定義與編譯器旗標 |
@@ -206,7 +206,7 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 | **新增子專案（新建）** | 將滑鼠移至根節點 → **新增子專案（新建）** — 執行建立專案精靈，新增子專案。精靈中的**專案資料夾**固定為目前已開啟的專案資料夾，無法變更。 |
 | **新增子專案（現有）** | 將滑鼠移至根節點 → **新增子專案（現有）** — 從同一資料夾中選取已轉換或建立的專案 |
 | **移除子專案** | 在專案節點按右鍵 → **移除專案**，從清單中移除（磁碟上的檔案不會刪除）。僅剩一個子專案時無法執行。 |
-| **上移 / 下移** | 在專案節點按右鍵 → **上移** 或 **下移**，調整子專案在 **Build All** 時的編譯順序。 |
+| **上移 / 下移** | 在專案節點按右鍵 → **上移** 或 **下移**，調整子專案在 **全部編譯** 時的編譯順序。 |
 
 當目前只有**一個**子專案，新增第二個時將提示輸入**多專案檔名**（預設為專案根目錄名稱）。確認後產生：
 
@@ -320,7 +320,7 @@ MyProject/                 ← 使用者命名的專案資料夾
     │   ├── tasks.json
     │   ├── launch.json
     │   └── settings.json
-    ├── GNU_ARM/           ← 共用：startup .s、linker script、ht32_op.c、syscalls.c、ht32_stack_analysis.c
+    ├── GNU_ARM/           ← 共用：startup .s、linker script、ht32_op.c、ht32_stack_analysis.c
     ├── Project_IAP/       ← 取自 uvprojx 檔名
     │   ├── Makefile
     │   ├── compile_commands.json
@@ -365,13 +365,13 @@ MyProject/                 ← 使用者命名的專案資料夾
 
 <img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/8.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
-多專案時，工具列的 **編譯**、**除錯**、**清除建置輸出**、**燒錄** 按鈕會彈出**快速選取清單**讓使用者選擇要操作哪個子專案。**編譯** 與 **清除建置輸出** 另有 **全部 Build** / **全部 Clean** 選項，可依序處理所有子專案。編譯順序與**專案樹**的排列順序相同，可在專案節點上按右鍵 **上移 / 下移** 調整。
+多專案時，工具列的 **編譯**、**除錯**、**清除建置輸出**、**燒錄** 按鈕會彈出**快速選取清單**讓使用者選擇要操作哪個子專案。**編譯** 與 **清除建置輸出** 另有 **全部編譯** / **全部清除** 選項，可依序處理所有子專案。編譯順序與**專案樹**的排列順序相同，可在專案節點上按右鍵 **上移 / 下移** 調整。
 
 <br>
 
-也可在「專案設定」中設定 **Post-Build** 命令，Build 成功後自動執行（例如 CRC 計算）。Post-Build 命令的工作目錄為 `HT32_VSCode/`（`${workspaceFolder}`）。
+也可在「專案設定」中設定**建置後**命令，編譯成功後自動執行（例如 CRC 計算）。建置後命令的工作目錄為 `HT32_VSCode/`（`${workspaceFolder}`）。
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/9.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/9-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -401,7 +401,7 @@ MyProject/                 ← 使用者命名的專案資料夾
 
 所有相關設定詳見「[專案設定 → 除錯器 分頁](#除錯器-分頁)」。
 
-### 燒錄韌體（Download）
+### 燒錄韌體
 
 > 需要連接支援的除錯器（CMSIS-DAP / J-Link / ST-Link）
 
@@ -409,21 +409,21 @@ MyProject/                 ← 使用者命名的專案資料夾
 2. 點擊工具列的 **燒錄**，或按 **Ctrl+Alt+D**
 3. 韌體自動燒錄，終端機顯示進度
 
-### 清除 Flash（Erase Flash）
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/10-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+### 清除 Flash
 
 清除整顆晶片的 Flash，不燒錄新韌體。適用於現有韌體損壞或需要完全清除的情況。
 
 1. 確認除錯器已連接
 2. 點擊工具列的 **清除 Flash**
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/10.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
-
-### 除錯（Debug）
+### 除錯
 
 1. 點擊工具列的 **除錯**
 2. 自動編譯、燒錄，並開始除錯
 
-### Attach（附接到執行中的目標）
+### 附接到執行中的目標
 
 適用於目標板已經在執行（不需要重新燒錄）的情況，例如觀察特定狀態下的程式行為。
 
@@ -456,43 +456,109 @@ Cortex-Debug 是本擴充功能的除錯介面，負責提供中斷點管理、�
 
 | 按鈕 | 快捷鍵 | 說明 |
 |------|--------|------|
-| Continue / Pause（繼續／暫停） | F5 | 程式暫停時顯示 Continue（繼續執行至下一中斷點）；執行中時顯示 Pause（手動暫停），**同一按鈕切換** |
-| Step Over（不進入） | F10 | 執行下一行，不進入呼叫的函式內部 |
-| Step Into（進入） | F11 | 進入下一個函式內部 |
-| Step Out（跳出） | Shift+F11 | 跳出目前函式，返回呼叫端 |
-| Restart（重新開始） | — | 重新燒錄並從頭開始除錯 |
-| Stop（停止） | Shift+F5 | 停止除錯工作階段 |
+| 繼續／暫停 | F5 | 程式暫停時切換為「繼續」（繼續執行至下一中斷點）；執行中時切換為「暫停」（手動暫停），**同一按鈕切換** |
+| 不進入 | F10 | 執行下一行，不進入呼叫的函式內部 |
+| 進入 | F11 | 進入下一個函式內部 |
+| 跳出 | Shift+F11 | 跳出目前函式，返回呼叫端 |
+| 重新開始 | — | 重新燒錄並從頭開始除錯 |
+| 停止 | Shift+F5 | 停止除錯工作階段 |
 
 ---
 
-### 中斷點（Breakpoints）
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/23-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+---
+
+### 中斷點
 
 - 在程式碼行號左側**點一下**，出現紅點即為設定中斷點；再點一下取消
-- **條件中斷點**：在紅點上按右鍵 → **Edit Breakpoint**，可輸入觸發條件（例如 `i == 10`）
+- Cortex-M 的 FPB 單元硬體中斷點數量有限，HT32M0 系列**最多 4 個**。Flash 中的作用中斷點請保持在 4 個以內，超過上限可能導致除錯無法啟動，或中斷點無法觸發。
+- **條件中斷點**：在紅點上按右鍵 → **Edit Breakpoint**，可輸入觸發條件；條件式在**該中斷點位置的執行脈絡**中求值，只能使用在該處可見的變數（區域變數、全域變數）。例如：`count >= 100`、`buf[0] != 0`、`gFlag == 1`
+- **組合語言層級中斷點**：在反組譯視窗的指令左側邊欄點擊，可在該指令位址設定中斷點
+- **位址層級中斷點**：在 **Debug Console** 輸入 GDB 指令，例如 `break *0x08001234`
+
+#### Edit Breakpoint 選項
+
+在任意中斷點紅點上**按右鍵 → Edit Breakpoint**，可選擇以下四種模式：
+
+| 模式 | 說明 |
+|------|------|
+| **運算式（Expression）** | 條件成立時才停下，例如 `input == 3`、`count >= 100`。在高頻程式碼（緊密迴圈、ISR）中每次都會暫停讀值，可能拖慢執行或觸發 Watchdog |
+| **叫用次數（Hit Count）** | 第 N 次執行到此行才停，支援 `N`、`>= N`、`<= N`、`< N`、`> N` |
+| **記錄訊息（Log Message）** | 在 Debug Console 印一行固定文字（不支援 `{}` 變數展開）。底層仍會短暫暫停 MCU，仍影響時序 |
+| **等候中斷點（Wait for Breakpoint）** | Cortex-Debug 不支援，設定後無效 |
+
+> 各模式以**最後設定的為主**，後設的會覆蓋前設的。
 
 ---
 
-### 變數觀察（Watch）
+#### 資料中斷點（Watchpoint）
 
-左側**執行和除錯**面板的 **WATCH** 區塊可監視任意運算式：
+在左側 **VARIABLES** 面板的區域變數或全域變數上**按右鍵**，可設定資料存取中斷點：
+
+| 選項 | 說明 |
+|------|------|
+| **Break on Value Read** | 該變數被讀取時中斷 |
+| **Break on Value Change** | 該變數的值被寫入且改變時中斷 |
+| **Break on Value Access** | 讀取或寫入時皆中斷 |
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/24-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+---
+
+### 變數觀察
+
+左側**執行和除錯**面板的 **監看式（WATCH）** 區塊可監視任意運算式：
 
 1. 點擊「**＋**」
-2. 輸入變數名稱或 C 運算式（例如 `myVar`、`buf[0]`、`*(uint32_t*)0x20000000`）
+2. 輸入變數名稱或 C 運算式（見下方範例）
 3. 每次除錯器暫停時自動更新數值
+
+**常用運算式範例：**
+
+| 運算式 | 說明 |
+|--------|------|
+| `myVar` | 普通變數 |
+| `buf[3]` | 陣列第 4 個元素 |
+| `ptr->field` | 結構指標的成員 |
+| `*(uint32_t*)0x20000000` | 直接讀取指定記憶體位址的值 |
+| `sizeof(myStruct)` | 型別或變數的 byte 大小 |
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/25-1-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
-### 記憶體視窗（Memory View）
+**切換顯示格式（格式後綴）：**
 
-在 **MEMORY** 面板點擊「**＋**」新增記憶體視窗，需依序完成**兩步輸入**：
+在 **監看式（WATCH）** 視窗新增或編輯運算式時，可在變數名稱後方加上逗號與格式字元：
 
-| 步驟 | 彈出視窗說明 | 輸入內容 | 範例 |
+| 格式 | 輸入方式 |
+|------|---------|
+| 十六進位 | `var,h` 或 `var,x` |
+| 二進位 | `var,b`（部分 GDB 環境支援 `var,t`） |
+| 十進位 | `var,d` |
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/25-2-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+---
+
+### 記憶體視窗
+
+**MEMORY** 是底部面板的分頁（與終端機、問題同一排）。若未顯示，在底部面板分頁列**按右鍵**，從清單中勾選 **MEMORY** 即可。
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/26-1-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+在 **MEMORY** 面板點擊「**＋**」新增記憶體視窗，會依序在 **VS Code 視窗頂端**彈出兩個輸入框：
+
+| 步驟 | 輸入框提示 | 輸入內容 | 範例 |
 |------|------------|---------|------|
 | ① | 起始位址（Enter address to watch） | 要監視的記憶體起始位址（hex） | `0x20000000` |
 | ② | 顯示長度（Enter a hex/dec constant or a C-expression for size） | 要顯示的 byte 數量 | `256`、`0x100`、`sizeof(myBuf)` |
 
 > **注意：** 第二個彈出視窗詢問的是**顯示長度**（要顯示幾個 byte），並非第二個位址。  
 > 長度可輸入十進位（`256`）、十六進位（`0x100`），或 C 運算式（`sizeof(myBuf)`、`MY_BUF_SIZE`）——Cortex-Debug 會透過除錯器求值後決定顯示範圍。
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/26-2-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 **切換顯示格式：** Memory View 上方工具列可切換資料寬度
 
@@ -503,11 +569,15 @@ Cortex-Debug 是本擴充功能的除錯介面，負責提供中斷點管理、�
 | `4` | Word | 每格 32-bit |
 | `8` | DWord | 每格 64-bit |
 
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/26-3.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
 **刪除記憶體視窗：** 點擊 Memory View 標題旁的 **×** 即可移除。
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/26-4.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
-### 周邊暫存器（Peripherals）
+### 周邊暫存器
 
 左側面板的 **PERIPHERALS** 依據 SVD 檔列出所有 MCU 周邊暫存器，展開任一 IP 節點即可即時讀取其暫存器值。
 
@@ -516,32 +586,37 @@ Cortex-Debug 是本擴充功能的除錯介面，負責提供中斷點管理、�
 展開某個 IP 時，Cortex-Debug 會立即嘗試讀取該 IP 的所有暫存器。若韌體尚未對該 IP 開啟時鐘，硬體會拒絕存取，Output 面板將出現：
 
 ```
-Error: Failed to read memory at 0x4xxxxxxx
+Read memory error: Unable to read memory. (from data-read-memory-bytes "0x4xxxxxxx" 32)
 ```
 
 **原因：** HT32 的每個 IP 都有獨立的 APB/AHB 時鐘閘控，未開啟時對應的記憶體映射暫存器無法讀取。
 
-**解決方式：**
+**解決：** 確認韌體已對該 IP 開啟時鐘後再展開節點。
 
-| 情況 | 做法 |
-|------|------|
-| 程式還沒執行到時鐘初始化 | 先讓程式跑過 `RCU_APBxPeripClockConfig(RCU_APBx_Periph_XXX, ENABLE)` 再展開 |
-| 不需要查看這個 IP | 將節點**收合**，避免錯誤訊息持續出現 |
-| 想在一開始就能看到 | 在 `main()` 最前面加入對應 IP 的時鐘開啟，或在時鐘初始化處設中斷點，停下後再展開 |
-
-> 這是正常的硬體行為，不是除錯器或擴充功能的問題。
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/27-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
-### 呼叫堆疊（Call Stack）
+### 呼叫堆疊
 
 左側面板的 **CALL STACK** 顯示目前的函式呼叫鏈，點擊任一層可在編輯器跳至對應位置並查看該層的區域變數。
 
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/28-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
 ---
 
-### 反組譯（Disassembly）
+### 反組譯
 
-在程式碼編輯區按右鍵 → **Open Disassembly View**，可查看對應的組合語言指令，配合 Step Into 使用可追蹤至指令層級。
+反組譯視窗顯示目前執行位置（PC）的組合語言指令，可從以下兩處開啟：
+
+- **程式碼編輯區**：在任意原始碼處按右鍵 → **Open Disassembly View**
+- **呼叫堆疊面板**：在任意堆疊框（stack frame）上按右鍵 → **Open Disassembly View**
+
+> **重要：** 無論從哪裡開啟，反組譯視窗**一律跳至目前 PC 停下的位置**，不會跳至右鍵點擊處的來源位置。
+
+配合**進入**（F11）可單步追蹤至組合語言指令層級。
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/29-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -563,7 +638,7 @@ Error: Failed to read memory at 0x4xxxxxxx
 | **尖峰使用量** | 最高堆疊使用量（需啟用 watermark 追蹤，見下方說明） |
 | **尖峰位址** | 最高使用量發生的記憶體位址 |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/21.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/21-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 
 ### 啟用尖峰（watermark）追蹤
@@ -590,7 +665,7 @@ int main(void) {
 
 ## 專案設定
 
-點擊工具列的 **開啟設定** 開啟設定面板，面板分為四個分頁：
+點擊工具列的 **[開啟設定]** 開啟設定面板，面板分為四個分頁：
 
 ### 編譯器 分頁
 
@@ -601,13 +676,13 @@ int main(void) {
 | 浮點 ABI | `soft`（M0/M3）/ `softfp` / `hard`（M4F） |
 | FPU | `none` / `fpv4-sp-d16`（M4F）/ `fpv5-sp-d16`（M7）/ `fpv5-d16`（M7） |
 | 連結期最佳化 | 啟用 `-flto` |
-| Include 路徑 | 所有 `-I` 搜尋路徑，寫入 `includes.list`；轉換時自動填入，可在此新增額外路徑 |
 | C 定義 | 前置處理器定義，寫入 `defines.list`；轉換時自動填入，可在此新增額外定義 |
 | ASM 定義 | 組譯器前置處理器定義，寫入 `adefines.list`；轉換時自動填入，可在此新增額外定義 |
+| Include 路徑 | 所有 `-I` 搜尋路徑，寫入 `includes.list`；轉換時自動填入，可在此新增額外路徑 |
 | 額外 CFLAGS | 附加編譯旗標，例如 `-DDEBUG` |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-1.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-2.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-1-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-2-t.jpg" width="700" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -634,6 +709,8 @@ int main(void) {
 
 ### 除錯器 分頁
 
+#### 除錯器
+
 | 設定項目 | 說明 |
 |----------|------|
 | **除錯伺服器** | **`PyOCD`**（預設）/ `OpenOCD` |
@@ -643,15 +720,21 @@ int main(void) {
 | 除錯等級 | 1~4 逐漸詳細（預設 1）|
 | DFP 路徑 | 自訂 DFP 路徑 |
 | SVD 檔案 | 周邊暫存器 SVD 檔案（空白 = 自動偵測） |
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+
+#### Flash Loaders
+
+| 設定項目 | 說明 |
+|----------|------|
 | 抹除模式 | `erase_sector`（預設）/ `erase_chip` |
 | 下載後重置 | Flash 下載完成後重置並執行（預設：啟用）；取消勾選則燒完保持 halt |
 | Flash 寫入後驗證 | （僅 OpenOCD）燒錄完成後讀回 Flash 內容並驗證與韌體相符（預設：關閉） |
 | Smart Flash | （僅 PyOCD）跳過未更動頁面，加速重複燒錄 |
 | 演算法 RAM | 覆寫 Flash 燒錄演算法使用的 RAM 起址與大小；留空則使用裝置預設值 |
-| Flash Loader | 附加外部 Flash Loader（例如 SPI Flash） |
+| Extra Loader | 附加外部 Flash Loader（額外 Loader，例如 SPI Flash） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/17.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16.png" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/17-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > 若使用 J-Link 搭配 OpenOCD，Windows 需將驅動更換為 WinUSB。切換後 SEGGER 工具（Keil、J-Flash 等）將無法辨識 J-Link，還原方式為重新安裝 SEGGER J-Link Software。搭配 pyOCD 則無需更換驅動。
 
@@ -664,9 +747,9 @@ int main(void) {
 | 設定項目 | 說明 |
 |----------|------|
 | 輸出檔名 | 自訂輸出檔名（留空則沿用轉換時的名稱） |
-| 建置後指令 | Build 後執行的命令（工作目錄：`${workspaceFolder}` = `HT32_VSCode/`） |
+| 建置後指令 | 建置後執行的命令（工作目錄：`${workspaceFolder}` = `HT32_VSCode/`） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-4.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-4-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 <br>
 
@@ -680,13 +763,13 @@ int main(void) {
 | GCC 路徑 (arm-none-eabi-gcc) | `arm-none-eabi-gcc` 路徑（空白 = 自動偵測） |
 | OpenOCD 路徑 | OpenOCD 路徑（空白 = 使用內建 OpenOCD） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-5.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-5-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
 <br>
 
-## 設定精靈（Configuration Wizard）
+## 設定精靈
 
 **Holtek HT32 Configuration Wizard** 為相依擴充功能，安裝 Holtek HT32 VS Code Extension 時會自動一併安裝，提供 HT32 韌體設定檔的視覺化圖形編輯介面，相容 Keil MDK Configuration Wizard 語法。
 
@@ -780,4 +863,5 @@ int main(void) {
 ## 授權
 
 Proprietary — 請參閱 `LICENSE`
+
 

@@ -166,7 +166,10 @@
         "command": "ht32.build",
         "category": "HT32",
         "title": "%ht32.command.build.title%",
-        "icon": "$(build)"
+        "icon": {
+          "light": "icons/build_light.svg",
+          "dark": "icons/build_dark.svg"
+        }
       },
       {
         "command": "ht32.stopBuild",
