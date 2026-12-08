@@ -179,6 +179,131 @@ Convert 時，若 bat 路徑位於**來源專案目錄**（uV：`MDK_ARMv5/`；H
 
 ---
 
+## Legacy `srec_make.bat` 遷移
+
+有兩種情況，依 `postBuildCmd` 的呼叫方式判斷。
+
+---
+
+### Case 1 — `postBuildCmd` 直接呼叫 `srec_make.bat`
+
+**偵測條件**：`postBuildCmd` 第一個 token 為 `srec_make.bat`
+
+**動作**：
+1. `postBuildCmd` 翻譯（convert 時）：只保留 bat 路徑，不傳 args（`srec_make.bat` 以 `%~dp0` 定位工具，IC_NAME 由 `patchSrecMakeBat()` 寫入 bat 本體）
+2. 備份：`srec_make.bat` → `srec_make.bat.bak`（`runAfterBuildSync` 時執行）
+3. Patch in-place（`patchSrecMakeBatOnDisk()` → `patchSrecMakeBat()`，見下方規則）
+
+**通知**：patch 完成後以 `showWarningMessage` 提示使用者對照 `.bak` 確認替換結果。
+
+#### `patchSrecMakeBat()` 規則
+
+**Group 1 — 工具路徑（全版本）**
+
+Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 bat 同層（`%~dp0`）。  
+（Case 2 的 `srec_make_combo.bat` 是 bundled bat，使用 `%TOOL_PATH%\SRecord\`，不走此流程。）
+
+- `SET SREC_INFO=srec_info.exe` → `SET SREC_INFO=%~dp0srec_info.exe`
+- `SET SREC_CAT=srec_cat.exe`  → `SET SREC_CAT=%~dp0srec_cat.exe`
+- `SET SREC_CMP=srec_cmp.exe`  → `SET SREC_CMP=%~dp0srec_cmp.exe`
+- `SET EN_CMD=HTEncrypt32.exe` → `SET EN_CMD=%~dp0HTEncrypt32.exe`
+
+**Group 2 — xcopy / DEL 清理（全版本）**
+- 移除 xcopy `IF/GOTO/LABEL` 區塊（工具路徑已改為 `%~dp0`，xcopy 實際上不會被執行，仍移除保持乾淨）
+- 移除末尾 `DEL /Q .\srec_*.exe` 行（路徑形式，v01–v12）
+- 移除末尾 `DEL /Q %SREC_INFO%` / `%SREC_CAT%` / `%SREC_CMP%` 行（變數形式，rev 3253）
+  - 若不移除：Group 1 把這些變數改為 `%~dp0srec_*.exe` 後，DEL 會誤刪 bundled exe
+- 移除末尾 `DEL /Q %EN_CMD%` 行（同上，Group 1 patch 後會誤刪 `%~dp0HTEncrypt32.exe`）
+- 移除 version.txt copy block（`IF EXIST ... GOTO SKIP_COPYVer` / `COPY /Y .\version.txt ...` / `:SKIP_COPYVer`）
+  - Keil 特有行為，不在 extension 裡特別處理 source 來源
+
+**Group 3 — fromelf（全版本）**
+- 任何含 `fromelf` 的行 → 加 `REM ` 前綴（VSCode 以 objcopy 產 bin，不需 fromelf）
+- 涵蓋 `%2\..\bin\fromelf ...`（標準 Keil 格式）和 `fromelf ...`（bare 格式）
+
+**Group 4 — Format A CRC 段（v01–v12，FPATH 格式）**
+
+`SET FPATH[2]=.\HT32\[IC-var\]<subdir>\...` → `SET FPATH[2]=<subdir>\build\`
+
+- IC 變數（`%1\`、`%VARNAME%\`）可選，自動跳過；無 IC 變數（rev 3253）也 match
+- 子目錄名（`AP`、`IAP` 等）自動擷取，後接 `\build\`
+
+覆蓋的所有變體：
+
+| 原始 FPATH 格式 | 轉換結果 |
+|----------------|---------|
+| `.\HT32\%1\AP\Obj\` | `AP\build\` |
+| `.\HT32\%1\AP\%2\`（v11，`%2`=Obj dir） | `AP\build\` |
+| `.\HT32\%ICNAME%\AP\Obj\IAP_AP.axf.bin\` | `AP\build\` |
+| `.\HT32\AP\`（rev 3253，無 IC 目錄） | `AP\build\` |
+| `.\HT32\AP\AP.axf.bin\`（rev 3253 FPATH2） | `AP\build\` |
+
+- `SET IN_FILE=<任意>.hex` → `SET IN_FILE=<TARGET>.hex`
+- `SET IN_FILE_AP=AP` 或 `SET IN_FILE_AP=<任意>.axf.bin` → `SET IN_FILE_AP=<TARGET>.bin`
+
+**Group 5 — Format A 加密段（v05–v12）**
+
+- `SET ICNAME=%1` → `SET ICNAME=<deviceName>`（如 `HT32F52352`）
+  - 無 args 時 `%1` 為空，中間加密檔名會有雙底線（`AP__Plaintext.bin`）；寫入 deviceName 後 `~-5%` trim = `52352`，與 Keil 傳參一致
+  - `deviceName` 來自 `s.deviceName`（project.settings.json），未設定時略過此規則
+- `SET IN_FILE_PATH=.\HT32\[IC-var\]<subdir>\...` → `SET IN_FILE_PATH=<subdir>\build`（與 Group 4 同邏輯，無尾斜線）
+- `SET IN_FILE_BIN=AP` 或 `SET IN_FILE_BIN=<任意>.axf.bin`（v15/v16）→ `SET IN_FILE_BIN=<TARGET>.bin`
+- **全域替換**：`SET IN_FILE_PATH=` 改完後，剩餘所有 `.\HT32\...\*.axf.bin` 出現處（ECHO、COPY、IF EXIST 等）一律替換為 `%IN_FILE_PATH%`
+  - 涵蓋 rev 3253 的 ECHO 顯示行、version.txt copy block 等所有殘留硬寫路徑
+  - `SET IN_FILE_PATH=` 行本身已在上一步改掉，不受此規則影響
+
+> Group 5 完成後，加密段的 `IF EXIST <subdir>\build\<TARGET>.bin` 自然成立 → GOTO SKIP → `~-5%` trim 後 ICNAME 保持 deviceName 後 5 碼，不需額外 GOTO 規則。
+
+**Group 6 — Format B 設定變數（v13–v16，IN_FULL_PATH 格式）**
+- `SET IN_OBJ_PATH=(.*)Obj` → `SET IN_OBJ_PATH=$1build`（`AP\Obj`→`AP\build`；`Obj`→`build`）
+- `SET IN_FILE_HEX=IAP_AP\.hex` → `SET IN_FILE_HEX=<TARGET>.hex`
+- `SET IN_FILE_HEX=HT32\.hex` → `SET IN_FILE_HEX=<TARGET>.hex`
+- `SET IN_FILE_BIN=IAP_AP\.axf\.bin\\AP` → `SET IN_FILE_BIN=<TARGET>.bin`
+- `SET IN_FILE_BIN=HT32\.axf\.bin` → `SET IN_FILE_BIN=<TARGET>.bin`
+- `SET OUT_FILE_CRC_BIN=IAP_AP\.axf\.bin\\(.+)` → `SET OUT_FILE_CRC_BIN=$1`（剝除子目錄前綴，保留原檔名；v15–v16 原本就無前綴，不 match）
+
+**Group 7 — Format B IN_FULL_PATH 重構（v13–v16）**
+- `SET IN_FULL_PATH=.\HT32\%ICNAME%\%IN_OBJ_PATH%` → `SET IN_FULL_PATH=%IN_OBJ_PATH%`
+- `IF EXIST .\HT32\%ICNAME%\%IN_OBJ_PATH%\%IN_FILE_HEX% GOTO SKIP_NAME_PRCESS1`（第一行）→ `IF EXIST %IN_OBJ_PATH%\%IN_FILE_HEX% GOTO SKIP_NAME_PRCESS1`
+
+> 第二、三行 `IF EXIST .\HT32\...` 成為 dead code（第一行已 GOTO），不動。  
+> `IN_FULL_PATH=%IN_OBJ_PATH%` 為相對路徑；ht32-postbuild task 的 `cwd=${workspaceFolder}`，`AP\build` 相對此正確。
+
+**Group 8 — Format B 加密段（v13–v14 only）**
+- `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%\IAP_AP\.axf\.bin` → `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%`
+
+> v15–v16 加密段原本就是 `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%`，不需改。  
+> 所有版本的加密段均**無條件執行**（無 `AP_ENCRYPT` 旗標）；`AP_ENCRYPT` flag 只存在於 `srec_make_combo.bat`。
+
+---
+
+### Case 2 — `postBuildCmd` 間接呼叫（via `afterbuild_ap.bat`）
+
+**偵測條件**：`postBuildCmd` 指向 `afterbuild*.bat`，且同層存在 `srec_make.bat`
+
+**Sibling `srec_make_combo.bat` 狀態**：
+- 不存在 → 直接略過，不處理
+- 存在且 `$Rev::` ≤ `MAX_REPLACEABLE_REV`（527）→ backup → 以 bundle 取代 → 從 `srec_make.bat` migrate USER_SYNC_KEYS
+- 存在且 `$Rev::` > 527 → 跳過（使用者已升版）
+
+**設定值遷移規則**：
+
+遷移分兩個來源：
+
+1. **`syncBatUserKeys()`**：對 `USER_SYNC_KEYS` 中的 key，若舊 bat 存在該 key 則帶原值；不存在則保留 combo 預設值。
+2. **`legacyOverrides`**：針對語意不相容或需特殊偵測的 key，獨立處理。
+
+- `APSEQ`：`syncBatUserKeys` 讀原值；v01 無此 key → `legacyOverrides` 強制 `=3`（IAP 結構第三段為 AP）
+- `APSAVE_ENDADDR`：v01–v12 無此 key → `legacyOverrides` 強制 `=1`；v13+ 有原值 → `syncBatUserKeys` 帶原值
+- `HEX_ENCODE`：舊 bat 有 `SET HEX_ENCODE=`（且值非 `0`）→ `legacyOverrides` 強制 `=1`；否則保留 combo 預設 `=0`（舊版值是 exe 檔名，非 0/1 旗標，不可直接帶）
+- `AP_ENCRYPT`：舊 bat 無此 key 但含 `HTEncrypt32.exe` → `legacyOverrides` 設 `=1`；有此 key → `syncBatUserKeys` 帶原值（v05–v12 inline 呼叫無旗標；v13+ 已有旗標）
+- `BIN_OFFSET`、`CMP_RESULT`、`SHOW_CRC_CHECK_MSG`、`AP_TPMAKER`、`AP_SINGLE_BIN`、`CRC32`：`syncBatUserKeys` 讀原值；不存在則保留 combo 預設
+- `CRC32`：舊版只有 CRC16，無此 key，combo 預設 `=0`（CRC16）行為一致，不需特別處理
+
+**通知**：有發生遷移時，改用 `showWarningMessage` 提示使用者對照 `.bak` 確認自訂內容是否正確遷移。
+
+---
+
 ## 儲存
 
 `postBuildCmd` 寫入 `project.settings.json`（兩條路徑共用）。
@@ -250,8 +375,10 @@ Post-Build task 的 `cwd` 固定為 `${workspaceFolder}`（= `HT32_VSCode/`）�
 | `buildHt32IdePostBuildCmd()` | `ht32ide2make.ts` | HT32-IDE CDT 變數替換 + bat 路徑轉絕對 |
 | `resolveHt32IdePostBuildPath()` | `ht32ide2make.ts` | 絕對 bat 路徑 → wsRoot-relative（含 relocate） |
 | `wrapPostBuildCmd()` | `ht32-project-assistant-for-vs-code.ts` | .bat 自動加 `cmd /c` |
-| `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync |
-| `syncAfterBuildBats()` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描（由 runAfterBuildSync 呼叫） |
+| `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync；傳 `targetName` / `deviceName` |
+| `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `patchSrecMakeBatOnDisk` |
+| `patchSrecMakeBatOnDisk(batAbs, targetName, deviceName?)` | `afterbuildSync.ts` | 讀 bat → 備份 → patch → 寫回 |
+| `patchSrecMakeBat(content, targetName, deviceName?)` | `afterbuildSync.ts` | 純函式，對 bat 內容套用 8 Groups 規則 |
 
 ---
 

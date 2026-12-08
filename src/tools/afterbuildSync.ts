@@ -32,6 +32,7 @@ const USER_SYNC_KEYS = [
   'APSEQ', 'APSAVE_ENDADDR', 'BIN_OFFSET', 'CMP_RESULT',
   'SHOW_CRC_CHECK_MSG', 'HEX_ENCODE', 'AP_ENCRYPT',
   'AP_TPMAKER', 'AP_SINGLE_BIN', 'CRC32',
+  'VID_AP', 'PID_AP', 'BIN_FILE',
 ];
 
 /**
@@ -49,6 +50,146 @@ function syncBatUserKeys(oldContent: string, newContent: string): string {
     );
   }
   return result;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Legacy srec_make.bat patcher
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Patch a legacy srec_make.bat (v01–v16) so it works under a VS Code workspace.
+ *
+ * The bat was written for Keil/HT32-IDE projects with a .\HT32\<IC>\ directory
+ * structure.  VS Code builds output to <subproj>/build/ instead.  This function
+ * rewrites all relevant path and filename variables in-place and returns the
+ * new content, leaving every other line untouched (including user-configured
+ * settings such as APSEQ, CMP_RESULT, etc.).
+ *
+ * See docs/arch/postbuild.md § "Legacy srec_make.bat migration / Case 1" for
+ * the full rule set.
+ *
+ * @param content     Raw content of srec_make.bat read from disk.
+ * @param targetName  Build output base-name, e.g. "0902_21125231_F52352_AP".
+ */
+export function patchSrecMakeBat(content: string, targetName: string, deviceName?: string): string {
+  // Normalise to LF so all line-anchored regexes use simple \n boundaries;
+  // restore CRLF at the end if the original file used it.
+  const hasCRLF = content.includes('\r\n');
+  let s = hasCRLF ? content.replace(/\r\n/g, '\n') : content;
+
+  // ── Group 2: xcopy / DEL cleanup ─────────────────────────────────────────
+  // Remove the entire IF EXIST / xcopy / :SKIP_COPYn block (1 or 2 xcopy lines).
+  // Run before Group 1 so the variable name %SREC_INFO% etc. are still intact.
+  s = s.replace(
+    /[ \t]*IF EXIST \S+ GOTO SKIP_COPY\d+\n(?:[ \t]*xcopy\b[^\n]*\n)+:SKIP_COPY\d+\n?/gi,
+    '',
+  );
+  // Remove trailing  DEL /Q .\srec_*.exe  lines (CRC or encrypt section).
+  s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+\.\\srec_\w+\.exe[^\n]*\n/gim, '');
+  // Rev 3253 uses variable form:  DEL /Q %SREC_INFO%  (Group 1 patches value → would delete bundled exe)
+  s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+%SREC_(?:INFO|CAT|CMP)%[^\n]*\n/gim, '');
+  // DEL /Q %EN_CMD%  (would delete the bundled HTEncrypt32.exe after Group 1 patches it)
+  s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+%EN_CMD%[^\n]*\n/gim, '');
+  // Rev 3253: version.txt copy block — Keil-specific, remove entirely.
+  s = s.replace(
+    /[ \t]*IF EXIST "[^"]*version\.txt"[ \t]+GOTO SKIP_COPYVer\n[ \t]*COPY[^\n]*version\.txt"\n:SKIP_COPYVer\n?/gi,
+    '',
+  );
+
+  // ── Group 1: srec tool paths → %~dp0 (same dir as bat) ──────────────────
+  s = s.replace(/^([ \t]*SET[ \t]+SREC_INFO[ \t]*=)srec_info\.exe[ \t]*$/im,  '$1%~dp0srec_info.exe');
+  s = s.replace(/^([ \t]*SET[ \t]+SREC_CAT[ \t]*=)srec_cat\.exe[ \t]*$/im,   '$1%~dp0srec_cat.exe');
+  s = s.replace(/^([ \t]*SET[ \t]+SREC_CMP[ \t]*=)srec_cmp\.exe[ \t]*$/im,   '$1%~dp0srec_cmp.exe');
+  s = s.replace(/^([ \t]*SET[ \t]+EN_CMD[ \t]*=)HTEncrypt32\.exe[ \t]*$/im,   '$1%~dp0HTEncrypt32.exe');
+
+  // ── Group 3: fromelf → REM ────────────────────────────────────────────────
+  // VSCode uses objcopy to produce .bin; fromelf is Keil-only.
+  // Negative lookahead prevents double-REM if the bat is re-patched.
+  s = s.replace(/^([ \t]*)(?!REM\b)([^\n]*\bfromelf\b[^\n]*)/gim, '$1REM $2');
+
+  // ── Group 4: Format-A CRC section (v01–v12, FPATH variables) ─────────────
+  // FPATH / FPATH2: any .\HT32\ prefix → <subproject>\build\
+  // Handles all variants:
+  //   .\HT32\%1\AP\Obj\          (v05–v12, IC via positional param %1)
+  //   .\HT32\%1\AP\%2\           (v11,     Obj dir via positional param %2)
+  //   .\HT32\%1\AP\Obj\IAP_AP.axf.bin\  (FPATH2 standard)
+  //   .\HT32\AP\                 (older variant — no IC in path)
+  //   .\HT32\AP\AP.axf.bin\      (older variant FPATH2)
+  // Pattern: skip optional IC-variable dir (%N\ or %VARNAME%\), capture subproject, drop rest.
+  // NOTE: Group 5 IN_FILE_PATH uses the same core pattern — keep them in sync.
+  s = s.replace(
+    /^([ \t]*SET[ \t]+FPATH2?[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([A-Za-z]\w*)\\[^\n]*/gim,
+    (_m, p, dir) => `${p}${dir}\\build\\`,
+  );
+  // IN_FILE: any *.hex name → TARGET.hex  (IAP_AP.hex, AP.hex, HT32.hex, …)
+  s = s.replace(/^([ \t]*SET[ \t]+IN_FILE[ \t]*=)\S+\.hex[ \t]*$/im,  `$1${targetName}.hex`);
+  s = s.replace(/^([ \t]*SET[ \t]+IN_FILE_AP[ \t]*=)(?:AP|\S+\.axf\.bin)[ \t]*$/im, `$1${targetName}.bin`);
+
+  // ── Group 5: Format-A encrypt section (v05–v12) ───────────────────────────
+  // ICNAME: replace positional-param placeholder with device name so intermediate
+  // encrypted files get a clean name (e.g. AP_52352_Plaintext.bin).
+  // Use /g because some bats set ICNAME=%1 twice (5-char then 4-char fallback detection).
+  if (deviceName) {
+    s = s.replace(/^([ \t]*SET[ \t]+ICNAME[ \t]*=)%1[ \t]*$/gim, `$1${deviceName}`);
+  }
+  // IN_FILE_PATH: same .\HT32\ generalisation (no trailing \); may appear twice
+  //   .\HT32\%ICNAME%\AP\Obj\IAP_AP.axf.bin  (standard)
+  //   .\HT32\AP\AP.axf.bin                   (older variant)
+  // NOTE: Group 4 FPATH uses the same core pattern — keep them in sync.
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_FILE_PATH[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([A-Za-z]\w*)\\[^\n]*/gim,
+    (_m, p, dir) => `${p}${dir}\\build`,
+  );
+  // IN_FILE_BIN: bare AP or *.axf.bin (must run before ICNAME detection overwrites it)
+  s = s.replace(/^([ \t]*SET[ \t]+IN_FILE_BIN[ \t]*=)(?:AP|\S+\.axf\.bin)[ \t]*$/im, `$1${targetName}.bin`);
+  // Global: replace all remaining .\HT32\...\*.axf.bin occurrences with %IN_FILE_PATH%.
+  // SET IN_FILE_PATH was already patched above; this catches ECHO, COPY, IF EXIST, etc.
+  s = s.replace(/\.\\HT32\\(?:[^"\\\n]+\\)*[^"\\\n]+\.axf\.bin/gi, '%IN_FILE_PATH%');
+  // After Group 5: IF EXIST <path>\TARGET.bin naturally succeeds →
+  // GOTO SKIP_NAME_PRCESS → ICNAME stays at 5-char trim; no extra GOTO needed.
+
+  // ── Group 6: Format-B settings (v13–v16) ─────────────────────────────────
+  // IN_OBJ_PATH: strip trailing "Obj" word, keep any preceding subdir (e.g. AP\)
+  // Greedy .* ensures the rightmost \bObj\b is matched, not the first one.
+  s = s.replace(/^([ \t]*SET[ \t]+IN_OBJ_PATH[ \t]*=)(.*)\bObj\b([ \t]*)$/im, '$1$2build$3');
+  // IN_FILE_HEX
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_FILE_HEX[ \t]*=)(?:IAP_AP|HT32)\.hex[ \t]*$/im,
+    `$1${targetName}.hex`,
+  );
+  // IN_FILE_BIN  (IAP_AP.axf.bin\AP  or  HT32.axf.bin)
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_FILE_BIN[ \t]*=)(?:IAP_AP\.axf\.bin\\AP|HT32\.axf\.bin)[ \t]*$/im,
+    `$1${targetName}.bin`,
+  );
+  // OUT_FILE_CRC_BIN: strip IAP_AP.axf.bin\ subdir prefix, keep the filename
+  s = s.replace(
+    /^([ \t]*SET[ \t]+OUT_FILE_CRC_BIN[ \t]*=)IAP_AP\.axf\.bin\\(.+)/im,
+    '$1$2',
+  );
+
+  // ── Group 7: Format-B IN_FULL_PATH reconstruction (v13–v16) ──────────────
+  // Replace the .\HT32\... path with the already-patched %IN_OBJ_PATH%.
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_FULL_PATH[ \t]*=)\.\\HT32\\[^\n]*/im,
+    '$1%IN_OBJ_PATH%',
+  );
+  // Fix only the first ICNAME-detection IF EXIST so it resolves under VSCode.
+  // The 2nd and 3rd IF EXIST lines become dead code once the 1st GOTOs.
+  s = s.replace(
+    /^([ \t]*IF EXIST )\.\\HT32\\%ICNAME%\\%IN_OBJ_PATH%\\%IN_FILE_HEX%([ \t]+GOTO[ \t]+SKIP_NAME_PRCESS1[ \t]*)$/im,
+    '$1%IN_OBJ_PATH%\\%IN_FILE_HEX%$2',
+  );
+
+  // ── Group 8: Format-B encrypt section (v13–v14 only) ─────────────────────
+  // Strip \IAP_AP.axf.bin subdir appended to IN_FULL_PATH_BIN.
+  // v15–v16 already use  SET IN_FULL_PATH_BIN=%IN_FULL_PATH%  without the suffix.
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_FULL_PATH_BIN[ \t]*=)(%IN_FULL_PATH%)\\IAP_AP\.axf\.bin[ \t]*$/im,
+    '$1$2',
+  );
+
+  return hasCRLF ? s.replace(/\n/g, '\r\n') : s;
 }
 
 /**
@@ -192,9 +333,9 @@ function syncOneBat(
     return { action: 'skipped', batPath: batAbs, message: '' };
   }
 
-  // Backup
+  // Backup — keep the very first version; do not overwrite once it exists.
   const backupPath = batAbs + '.bak';
-  fs.writeFileSync(backupPath, existingContent);
+  if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existingContent);
 
   fs.writeFileSync(batAbs, syncBatUserKeys(existingContent, bundledContent));
   return {
@@ -240,6 +381,31 @@ function syncTPMakerDir(batDir: string, afterbuildDir: string): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Patch srec_make.bat at batAbs in-place (Case 1 — direct call, no afterbuild_ap.bat).
+ * Creates a .bak backup on first patch; skips silently if content is unchanged.
+ * Returns undefined when no changes were made (already patched or file missing).
+ */
+function patchSrecMakeBatOnDisk(
+  batAbs:      string,
+  targetName:  string,
+  deviceName?: string,
+): AfterBuildSyncResult | undefined {
+  if (!fs.existsSync(batAbs)) return undefined;
+  const existing = fs.readFileSync(batAbs, 'utf8');
+  const patched  = patchSrecMakeBat(existing, targetName, deviceName);
+  if (patched === existing) return undefined;
+  const backupPath = batAbs + '.bak';
+  // Keep the very first backup (pre-patch original); do NOT overwrite on subsequent converts.
+  if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existing);
+  fs.writeFileSync(batAbs, patched);
+  return {
+    action:  'updated',
+    batPath: batAbs,
+    message: `afterbuildSync: patched srec_make.bat (${path.basename(backupPath)} backed up)`,
+  };
+}
+
+/**
  * Sync the .bat file referenced in postBuildCmd, then scan its directory for
  * any sibling .bat files that also exist in the bundled afterbuild/ set and
  * apply the same rules to them.
@@ -247,14 +413,20 @@ function syncTPMakerDir(batDir: string, afterbuildDir: string): void {
  * This handles the case where DFUmaker_combo.bat / srec_make_combo.bat live
  * in the same folder as afterbuild_ap.bat and are only called indirectly by it.
  *
+ * Case 1 (direct srec_make.bat call): patches the bat in-place via patchSrecMakeBat().
+ * targetName is required for Case 1; if omitted the patch is skipped.
+ *
  * @param postBuildCmd  Raw command from project.settings.json (no cmd /c wrapper)
  * @param wsRoot        HT32_VSCode/ directory (postBuildCmd paths are relative to this)
  * @param extensionPath VS Code extension install directory
+ * @param targetName    Build output base-name (e.g. "0902_21125231_F52352_AP")
  */
 export function syncAfterBuildBats(
   postBuildCmd:  string,
   wsRoot:        string,
   extensionPath: string,
+  targetName?:   string,
+  deviceName?:   string,
 ): AfterBuildSyncResult[] {
   const batToken = parseBatPath(postBuildCmd);
   if (!batToken) return [];
@@ -271,7 +443,12 @@ export function syncAfterBuildBats(
     results.push(primary);
     handled.add(batAbs.toLowerCase());
   } else {
-    return [];  // primary bat is not a bundled file — no sibling scan
+    // Case 1: direct call to srec_make.bat — patch it in-place.
+    if (path.basename(batAbs).toLowerCase() === 'srec_make.bat' && targetName) {
+      const r = patchSrecMakeBatOnDisk(batAbs, targetName, deviceName);
+      if (r) results.push(r);
+    }
+    return results;  // primary bat is not a bundled file — no sibling scan
   }
 
   // Scan the directory of the primary bat for sibling bundled bats

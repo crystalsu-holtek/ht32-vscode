@@ -4,7 +4,7 @@ import * as fs     from 'fs';
 import * as path   from 'path';
 import * as vscode from 'vscode';
 import { XMLParser } from 'fast-xml-parser';
-import { detectFpuPresentFromHeader, find49xGccDir, fwlRootFromSourcePath, fwlRootFromTemplate, is49xDevice, patchLdStackSections, specsFlags, makeSrcRule, makeSpacedSrcRule, buildMakefileText, enforceMinHeap, generateStackAnalysis, writeCCDbFromLists, logInfo, logWarn, bundledGnuDirFromFwlRoot, FileOption, relocateBatToWsRoot, renameCUpperToLower } from './uv2make';
+import { detectFpuPresentFromHeader, find49xGccDir, fwlRootFromSourcePath, fwlRootFromTemplate, is49xDevice, patchLdStackSections, specsFlags, makeSrcRule, makeSpacedSrcRule, buildMakefileText, enforceMinHeap, generateStackAnalysis, writeCCDbFromLists, logInfo, logWarn, bundledGnuDirFromFwlRoot, FileOption, relocateAndTokeniseBat, renameCUpperToLower } from './uv2make';
 import { readProjectSettings, writeProjectSettings } from './settingsWebview';
 import { writeProjectLists } from './utils';
 
@@ -768,7 +768,7 @@ function buildHt32IdePostBuildCmd(
  * Convert the absolute bat path in an HT32-IDE post-build command to a path
  * relative to wsRoot (= HT32_VSCode/, the post-build working directory).
  */
-export function resolveHt32IdePostBuildPath(cmd: string, wsRoot: string, srcRoot?: string): string {
+export function resolveHt32IdePostBuildPath(cmd: string, wsRoot: string, srcRoot?: string, warnings?: { message: string; file?: string }[]): string {
   if (!cmd) return '';
   const m = /^("(?:[^"\\]|\\.)*"|[^\s"]+)([\s\S]*)$/.exec(cmd.trim());
   if (!m) return cmd;
@@ -779,13 +779,8 @@ export function resolveHt32IdePostBuildPath(cmd: string, wsRoot: string, srcRoot
   if (!rawPath.includes('/') && !rawPath.includes('\\') && !rawPath.startsWith('.')) {
     return cmd.trim();
   }
-  const batAbs     = rawPath.replace(/\//g, path.sep);
-  const batDestAbs = srcRoot ? relocateBatToWsRoot(batAbs, srcRoot, wsRoot) : batAbs;
-  const batDestFinal = path.basename(batDestAbs).toLowerCase() === 'srec_make.bat'
-    ? path.join(path.dirname(batDestAbs), 'srec_make_combo.bat')
-    : batDestAbs;
-  const relPath    = path.relative(wsRoot, batDestFinal);  // keep backslashes
-  const pathToken = relPath.includes(' ') ? `"${relPath}"` : relPath;
+  const batAbs    = rawPath.replace(/\//g, path.sep);
+  const pathToken = relocateAndTokeniseBat(batAbs, wsRoot, srcRoot, warnings);
   return `${pathToken}${restArgs}`;
 }
 
@@ -1315,7 +1310,7 @@ export async function convertHt32IdeProject(
   const elfRelPath    = `${buildRelPath}/${result.outputName}.elf`;
   const baseRelPath   = `${buildRelPath}/${result.outputName}`;
   const idePostBuildCmd = result.postBuildCmd
-    ? resolveHt32IdePostBuildPath(result.postBuildCmd, ht32VsDir, path.dirname(projectDir))
+    ? resolveHt32IdePostBuildPath(result.postBuildCmd, ht32VsDir, path.dirname(projectDir), warnings)
         .replace(/\x00ELF\x00/g,  elfRelPath)
         .replace(/\x00BASE\x00/g, result.outputName)
     : undefined;

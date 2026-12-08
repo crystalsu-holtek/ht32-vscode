@@ -267,7 +267,7 @@ export interface BuildMeta {
   deviceName?: string;  // 例如 "HT32F5828"
 }
 
-export function relocateBatToWsRoot(batAbs: string, srcRoot: string, wsRoot: string): string {
+export function relocateBatToWsRoot(batAbs: string, srcRoot: string, wsRoot: string, warnings?: ConversionWarning[]): string {
   if (!batAbs.toLowerCase().endsWith('.bat')) return batAbs;
   // Only copy if bat is inside the source project directory (e.g. MDK_ARMv5/ or HT32-IDE/)
   const relFromSrc = path.relative(path.resolve(srcRoot), path.resolve(path.dirname(batAbs)));
@@ -276,6 +276,28 @@ export function relocateBatToWsRoot(batAbs: string, srcRoot: string, wsRoot: str
   if (fs.existsSync(batAbs) && dest.toLowerCase() !== path.resolve(batAbs).toLowerCase())
     try { fs.copyFileSync(batAbs, dest); } catch { /* ignore */ }
   return dest;
+}
+
+/**
+ * Relocate a bat from srcRoot to wsRoot (if needed) and return a wsRoot-relative
+ * quoted-if-necessary path token for use in postBuildCmd.
+ *
+ * batAbs must already be an absolute path.  srcRoot is passed through to
+ * relocateBatToWsRoot; omit it when the path is already in wsRoot.
+ *
+ * Does NOT rename srec_make.bat to srec_make_combo.bat — that is Case 2 flow
+ * only (indirect call via afterbuild_ap.bat).  Direct calls to srec_make.bat
+ * are Case 1: the bat is patched in-place by patchSrecMakeBat().
+ */
+export function relocateAndTokeniseBat(
+  batAbs:    string,
+  wsRoot:    string,
+  srcRoot?:  string,
+  warnings?: ConversionWarning[],
+): string {
+  const dest    = srcRoot ? relocateBatToWsRoot(batAbs, srcRoot, wsRoot, warnings) : batAbs;
+  const relPath = path.relative(wsRoot, dest);
+  return relPath.includes(' ') ? `"${relPath}"` : relPath;
 }
 
 /**
@@ -357,13 +379,14 @@ function translateKeilPostBuildCmd(
   const rawPath = rawPathToken.startsWith('"') ? rawPathToken.slice(1, -1) : rawPathToken;
   // Skip bare system commands (no directory component) — e.g. "cmd.exe /C someOtherCmd ..."
   if (!rawPath.includes('/') && !rawPath.includes('\\')) return '';
-  const absPath    = path.resolve(projDir, rawPath.replace(/\//g, path.sep));
-  const batDestAbs = relocateBatToWsRoot(absPath, projDir, wsRoot);
-  const batDestFinal = path.basename(batDestAbs).toLowerCase() === 'srec_make.bat'
-    ? path.join(path.dirname(batDestAbs), 'srec_make_combo.bat')
-    : batDestAbs;
-  const relPath    = path.relative(wsRoot, batDestFinal);  // keep backslashes — cmd.exe needs them
-  const pathToken = relPath.includes(' ') ? `"${relPath}"` : relPath;
+  const absPath   = path.resolve(projDir, rawPath.replace(/\//g, path.sep));
+  const pathToken = relocateAndTokeniseBat(absPath, wsRoot, projDir, warnings);
+
+  // Case 1: direct call to srec_make.bat — no extra args; the bat handles paths
+  // internally after patchSrecMakeBat() has rewritten its variables.
+  if (path.basename(rawPath).toLowerCase() === 'srec_make.bat') {
+    return pathToken;
+  }
 
   // Extract IC_NAME: 4th token of original command (after bat, mode, @L)
   const tokens = m[2].trim().split(/\s+/);

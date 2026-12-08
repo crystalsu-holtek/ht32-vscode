@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { exec as cpExec, spawn, ExecException, ExecOptions } from 'child_process';
 import { XMLParser } from 'fast-xml-parser';
-import { uv2make, regenerateMakefileFlags, parseUvmpw, generateCompileRuleSection, extractDeviceInfoFromUvprojx, getAllPdscPaths, findSvdFile, clearSvdCache, generateStackAnalysis, buildCCDb, writeCCDbFromLists, buildMakefileText, fwlRootFromSourcePath, patchLinkerScriptRom, miscCNeedsRedefine, patchMiscCWeak, ensureStackAnalysisStrong, ensureStackAnalysisWeak, Meta, readProjectMeta, refreshDerivedFiles, LOG_WRITE } from './tools/uv2make';
+import { uv2make, regenerateMakefileFlags, parseUvmpw, generateCompileRuleSection, extractDeviceInfoFromUvprojx, getAllPdscPaths, findSvdFile, clearSvdCache, generateStackAnalysis, buildCCDb, writeCCDbFromLists, buildMakefileText, fwlRootFromSourcePath, patchLinkerScriptRom, miscCNeedsRedefine, patchMiscCWeak, ensureStackAnalysisStrong, ensureStackAnalysisWeak, Meta, readProjectMeta, refreshDerivedFiles, LOG_WRITE, ConversionWarning } from './tools/uv2make';
 import { ensureToolchain, locateArmGcc, locateMake } from './tools/toolchain';
 import { openSettingsPanel, AutoLoaderEntry, readProjectSettings, writeProjectSettings, scanAdapters, notifySettingsLinkerScriptsChanged, bgDirToProjectRoot, selectIfaceCfgForProbe, runOpenocdProbe, findPyocdExeQuick, scanPyocdProbes, getLastBrowseUri, saveLastBrowseDir } from './tools/settingsWebview';
 import { openCreateProjectPanel, generateProjectFiles } from './tools/createProject';
@@ -2786,7 +2786,7 @@ function autoDetectIncbinDeps(
       while ((m = INCBIN_RE.exec(content)) !== null) {
         const incbinRel = m[1];  // e.g. "../../IAP.bin"
         const binName   = path.basename(incbinRel);  // "IAP.bin"
-        const msg = vscode.l10n.t("{0} embeds `{1}` via .incbin — ensure {1} is built and placed at `{2}` relative to the build directory before building this project.", path.basename(srcAbs), binName, incbinRel);
+        const msg = vscode.l10n.t("{0} embeds `{1}` via .incbin — build {1} first, then place it at `{2}` relative to the Makefile directory before building this project.", path.basename(srcAbs), binName, incbinRel);
         warnings.push({ message: msg, file: srcAbs });
         logInfo(`autoDetectIncbinDeps: warning emitted for ${path.basename(srcAbs)} → ${binName}`);
       }
@@ -3003,7 +3003,7 @@ async function convertUvision(ctx: vscode.ExtensionContext, tree: ProjectTreePro
       ramLengthHint:  activeResult?.ramLength,
       spimFlmHint:    activeResult?.spimFlm,
     });
-    runAfterBuildSync(wsOpenRoot);
+    allConvertWarnings.push(...runAfterBuildSync(wsOpenRoot).map(w => ({ message: w.message, file: w.file ?? '', line: w.line, col: w.col, len: w.len })));
 
     // Sync auto-detected floatAbi/fpu into settings.json so Settings WebView reflects
     // the actual Makefile values. Done after generateTasksAndLaunchAndMakefile (which creates
@@ -3152,7 +3152,7 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
     let activeWsRoot: string | undefined;
     let activeDirName: string | undefined;
     let activeResult:  Ht32IdeConvertProjectResult | undefined;
-    const ideConvertWarnings: { message: string; file: string; line?: number }[] = [];
+    const ideConvertWarnings: { message: string; file: string; line?: number; col?: number; len?: number }[] = [];
     const convResults: { bgDir: string; projectName: string }[] = [];
 
     for (const projectDir of projectDirs) {
@@ -3199,7 +3199,7 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
       ramOriginHint:  activeResult?.ramOrigin,
       ramLengthHint:  activeResult?.ramLength,
     });
-    runAfterBuildSync(ideWsOpenRoot);
+    ideConvertWarnings.push(...runAfterBuildSync(ideWsOpenRoot).map(w => ({ message: w.message, file: w.file ?? '', line: w.line, col: w.col, len: w.len })));
 
     // Sync floatAbi/fpu into settings.json（同 uVision conversion 邏輯）
     if (activeResult) {
@@ -4666,11 +4666,12 @@ function makeGccProblemMatcher() {
   };
 }
 
-function runAfterBuildSync(wsRoot: string): void {
+function runAfterBuildSync(wsRoot: string): ConversionWarning[] {
   const bgParentDir = bgParent(wsRoot);
   const bgDirs = fs.existsSync(bgParentDir)
     ? fs.readdirSync(bgParentDir).filter(d => isBgDir(bgParentDir, d))
     : [];
+  const batWarnings: ConversionWarning[] = [];
   try {
     const seen = new Set<string>();
     const updatedNames: string[] = [];
@@ -4678,11 +4679,17 @@ function runAfterBuildSync(wsRoot: string): void {
       const s = readProjectSettings(path.join(bgParentDir, bg));
       const cmd = s.postBuildCmd?.trim();
       if (!cmd) continue;
-      for (const r of syncAfterBuildBats(cmd, wsRoot, extensionPath)) {
+      for (const r of syncAfterBuildBats(cmd, wsRoot, extensionPath, s.targetName, s.deviceName)) {
         if (seen.has(r.batPath.toLowerCase())) continue;
         seen.add(r.batPath.toLowerCase());
         if (r.message) logInfo(r.message);
         if (r.action === 'updated') updatedNames.push(path.basename(r.batPath));
+        if (r.action === 'updated') {
+          batWarnings.push({
+            message: vscode.l10n.t("'{0}' has been migrated for the VS Code project — please verify that the migrated behavior is correct.", path.basename(r.batPath)),
+            file: r.batPath,
+          });
+        }
       }
     }
     if (updatedNames.length) {
@@ -4691,6 +4698,7 @@ function runAfterBuildSync(wsRoot: string): void {
       );
     }
   } catch (e: any) { logError(`afterbuildSync failed: ${e?.message ?? e}`); }
+  return batWarnings;
 }
 
 async function generateTasksAndLaunchAndMakefile(
@@ -4781,9 +4789,26 @@ async function generateTasksAndLaunchAndMakefile(
   try {
     const clangdPath = path.join(root, '.clangd');
     if (fs.existsSync(clangdPath)) { fs.unlinkSync(clangdPath); }
-    const cppPropsPath = path.join(root, '.vscode', 'c_cpp_properties.json');
-    if (fs.existsSync(cppPropsPath)) { fs.unlinkSync(cppPropsPath); }
   } catch { /* non-critical */ }
+
+  // Write a minimal c_cpp_properties.json that delegates to our CustomConfigurationProvider.
+  // This prevents VS Code's C/C++ extension from auto-generating a Windows/MSVC default,
+  // which would cause __attribute__ errors on GCC-specific code.
+  // Must write to ALL workspace roots: root (HT32_VSCode/) and its parent (project/), because
+  // source files under project/ are covered by project/.vscode/c_cpp_properties.json in cpptools.
+  const cppPropsContent = JSON.stringify({
+    configurations: [{ name: 'HT32', configurationProvider: 'holtek.ht32-vscode' }],
+    version: 4,
+  }, null, 4);
+  for (const dir of [root, path.dirname(root)]) {
+    try {
+      const vscodeDirPath = path.join(dir, '.vscode');
+      if (!fs.existsSync(vscodeDirPath)) { fs.mkdirSync(vscodeDirPath, { recursive: true }); }
+      const cppPropsPath = path.join(vscodeDirPath, 'c_cpp_properties.json');
+      const existing = fs.existsSync(cppPropsPath) ? fs.readFileSync(cppPropsPath, 'utf8') : '';
+      if (existing !== cppPropsContent) { fs.writeFileSync(cppPropsPath, cppPropsContent, 'utf8'); }
+    } catch { /* non-critical */ }
+  }
 
   // 載入所有 project 設定到 provider，cpptools 會透過 API 取得每個檔案的正確設定
   const gccExe = gccPath
