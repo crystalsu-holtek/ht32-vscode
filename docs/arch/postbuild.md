@@ -207,10 +207,17 @@ Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 
 - `SET SREC_CAT=srec_cat.exe`  → `SET SREC_CAT=%~dp0srec_cat.exe`
 - `SET SREC_CMP=srec_cmp.exe`  → `SET SREC_CMP=%~dp0srec_cmp.exe`
 - `SET EN_CMD=HTEncrypt32.exe` → `SET EN_CMD=%~dp0HTEncrypt32.exe`
+- `SET HEX_ENCODE=hex_encode.exe` → `SET HEX_ENCODE=%~dp0hex_encode.exe`（`hex_encode.exe` 在 Tools\ 根目錄）
+- 直接呼叫 `hex_encode ...` → `%HEX_ENCODE% ...`（任何 flag 形式；v11 等舊版 bat 直接呼叫命令名而非透過變數）
+- `Table.ini`：hex_encode.exe 從 CWD 讀取，**不**移除 xcopy 區塊（見 Group 2）
 
 **Group 2 — xcopy / DEL 清理（全版本）**
-- 移除 xcopy `IF/GOTO/LABEL` 區塊（工具路徑已改為 `%~dp0`，xcopy 實際上不會被執行，仍移除保持乾淨）
-- 移除末尾 `DEL /Q .\srec_*.exe` 行（路徑形式，v01–v12）
+
+**`%TABLE%`（Table.ini）全程保留**：hex_encode.exe 從 CWD 讀取 Table.ini，需要原始 xcopy 把它複製過來，xcopy / DEL 區塊一律不動。
+
+- 移除 xcopy `IF EXIST/GOTO/LABEL` 區塊（`%TABLE%` 除外）：工具路徑已改為 `%~dp0`，xcopy 不再需要
+- 移除**裸 xcopy 行**（無 `IF EXIST` wrapper，例如 v11 `ENCODE_ERROR1` retry block 中的 `xcopy /S "..\Tools\%VAR%" "."`，`%TABLE%` 除外）：Group 1 patch 後 `%VAR%` 展開為絕對路徑，xcopy 路徑變成 `..\Tools\e:\...\Tools\xxx.exe` 無效字串並印出錯誤
+- 移除末尾 `DEL /Q .\srec_*.exe` / `DEL /Q .\hex_encode.exe` 行（`Table.ini` 保留）
 - 移除末尾 `DEL /Q %SREC_INFO%` / `%SREC_CAT%` / `%SREC_CMP%` 行（變數形式，rev 3253）
   - 若不移除：Group 1 把這些變數改為 `%~dp0srec_*.exe` 後，DEL 會誤刪 bundled exe
 - 移除末尾 `DEL /Q %EN_CMD%` 行（同上，Group 1 patch 後會誤刪 `%~dp0HTEncrypt32.exe`）
@@ -240,6 +247,13 @@ Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 
 
 - `SET IN_FILE=<任意>.hex` → `SET IN_FILE=<TARGET>.hex`
 - `SET IN_FILE_AP=AP` 或 `SET IN_FILE_AP=<任意>.axf.bin` → `SET IN_FILE_AP=<TARGET>.bin`
+
+**FPATHCRC / FPATHIAP（v11）**：同層 `.\HT32\[IC-var\]<subdir>\` 前綴一律轉為 `<subdir>\build\`，尾端保留原始檔名／後綴：
+
+| 原始 | 轉換結果 |
+|------|---------|
+| `SET FPATHCRC=.\HT32\%1\AP\%2\IAP_AP_CRC.hex` | `AP\build\IAP_AP_CRC.hex` |
+| `SET FPATHIAP=.\HT32\%1\IAP\%2\IAP.axf INCREMENTAL` | `IAP\build\IAP.elf INCREMENTAL`（`.axf`→`.elf`，`INCREMENTAL` 後綴保留） |
 
 **Group 5 — Format A 加密段（v05–v12）**
 
@@ -285,6 +299,17 @@ Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 
 - 不存在 → 直接略過，不處理
 - 存在且 `$Rev::` ≤ `MAX_REPLACEABLE_REV`（527）→ backup → 以 bundle 取代 → 從 `srec_make.bat` migrate USER_SYNC_KEYS
 - 存在且 `$Rev::` > 527 → 跳過（使用者已升版）
+
+**工具目錄整理（`setupSRecordDir()`）**：
+
+`srec_make_combo.bat` 寫入 or 更新時呼叫，依 combo bat 的路徑假設整理 Tools\ 目錄：
+
+| 原位置 | 移至 | combo bat 路徑 |
+|--------|------|---------------|
+| `Tools\srec_*.exe` | `Tools\SRecord\` | `%TOOL_PATH%\SRecord\srec_*.exe` |
+| `Tools\hex_encode.exe` | `Tools\HexEncode\` | `%TOOL_PATH%\HexEncode\hex_encode.exe` |
+
+`Table.ini` 留在 `Tools\` 根目錄（hex_encode.exe 從自己所在目錄讀取；combo bat 以 `COPY /Y "%TOOL_PATH%\Table.ini" "."` 在執行前複製至 CWD）。
 
 **設定值遷移規則**：
 

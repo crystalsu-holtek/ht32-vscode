@@ -79,13 +79,19 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
 
   // ── Group 2: xcopy / DEL cleanup ─────────────────────────────────────────
   // Remove the entire IF EXIST / xcopy / :SKIP_COPYn block (1 or 2 xcopy lines).
+  // %TABLE% (Table.ini) is excluded: hex_encode reads it from CWD, so the original
+  // IF EXIST / xcopy / :SKIP_COPY block must be preserved to copy it there.
   // Run before Group 1 so the variable name %SREC_INFO% etc. are still intact.
   s = s.replace(
-    /[ \t]*IF EXIST \S+ GOTO SKIP_COPY\d+\n(?:[ \t]*xcopy\b[^\n]*\n)+:SKIP_COPY\d+\n?/gi,
+    /[ \t]*IF EXIST (?!%TABLE%)\S+[^\n]* GOTO SKIP_COPY\d+\n(?:[ \t]*xcopy\b[^\n]*\n)+:SKIP_COPY\d+\n?/gi,
     '',
   );
-  // Remove trailing  DEL /Q .\srec_*.exe  lines (CRC or encrypt section).
-  s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+\.\\srec_\w+\.exe[^\n]*\n/gim, '');
+  // Remove bare xcopy lines (no IF EXIST wrapper, e.g. ENCODE_ERROR1 retry block).
+  // Tools are referenced by %~dp0 path after Group 1 — xcopy from ..\Tools\ is no longer needed.
+  // %TABLE% is excluded: its bare xcopy in ENCODE_ERROR1 must stay to copy Table.ini to CWD.
+  s = s.replace(/^[ \t]*xcopy\b[^\n]+"\.\.\\Tools\\(?!%TABLE%)[^\n]*\n/gim, '');
+  // Remove DEL lines for exe tool copies (srec, hex_encode); keep DEL for Table.ini.
+  s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+\.\\(?:srec_\w+\.exe|hex_encode\.exe)[^\n]*\n/gim, '');
   // Rev 3253 uses variable form:  DEL /Q %SREC_INFO%  (Group 1 patches value → would delete bundled exe)
   s = s.replace(/^[ \t]*DEL[ \t]+\/Q[ \t]+%SREC_(?:INFO|CAT|CMP)%[^\n]*\n/gim, '');
   // DEL /Q %EN_CMD%  (would delete the bundled HTEncrypt32.exe after Group 1 patches it)
@@ -101,6 +107,12 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   s = s.replace(/^([ \t]*SET[ \t]+SREC_CAT[ \t]*=)srec_cat\.exe[ \t]*$/im,   '$1%~dp0srec_cat.exe');
   s = s.replace(/^([ \t]*SET[ \t]+SREC_CMP[ \t]*=)srec_cmp\.exe[ \t]*$/im,   '$1%~dp0srec_cmp.exe');
   s = s.replace(/^([ \t]*SET[ \t]+EN_CMD[ \t]*=)HTEncrypt32\.exe[ \t]*$/im,   '$1%~dp0HTEncrypt32.exe');
+  // hex_encode.exe and Table.ini live alongside the bat in Tools\ — use %~dp0.
+  s = s.replace(/^([ \t]*SET[ \t]+HEX_ENCODE[ \t]*=)hex_encode\.exe[ \t]*$/im,
+    '$1%~dp0hex_encode.exe');
+  // Replace direct hex_encode command calls with the variable (any flag form).
+  // Table.ini is copied to CWD by the preserved xcopy block above — no extra COPY needed.
+  s = s.replace(/^([ \t]*)hex_encode\b/gim, '$1%HEX_ENCODE%');
 
   // ── Group 3: fromelf → REM ────────────────────────────────────────────────
   // VSCode uses objcopy to produce .bin; fromelf is Keil-only.
@@ -118,8 +130,19 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   // Pattern: skip optional IC-variable dir (%N\ or %VARNAME%\), capture subproject, drop rest.
   // NOTE: Group 5 IN_FILE_PATH uses the same core pattern — keep them in sync.
   s = s.replace(
-    /^([ \t]*SET[ \t]+FPATH2?[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([A-Za-z]\w*)\\[^\n]*/gim,
+    /^([ \t]*SET[ \t]+FPATH2?[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\[^\n]*/gim,
     (_m, p, dir) => `${p}${dir}\\build\\`,
+  );
+  // FPATHCRC: .\HT32\...\xxx.hex → <subproject>\build\xxx.hex  (v11: AP\build\IAP_AP_CRC.hex)
+  s = s.replace(
+    /^([ \t]*SET[ \t]+FPATHCRC[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\(?:[^\\\n]+\\)*([^\\\n]+\.hex)[ \t]*$/gim,
+    (_m, p, dir, filename) => `${p}${dir}\\build\\${filename}`,
+  );
+  // FPATHIAP: .\HT32\...\xxx.axf [INCREMENTAL] → <subproject>\build\xxx.elf [INCREMENTAL]
+  // (Keil JLink ini — harmless in VSCode, but patch so path is at least consistent)
+  s = s.replace(
+    /^([ \t]*SET[ \t]+FPATHIAP[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\(?:[^\\\n]+\\)*([^\\\n]+)\.axf([ \t]+[^\n]*?)?[ \t]*$/gim,
+    (_m, p, dir, filename, suffix) => `${p}${dir}\\build\\${filename}.elf${suffix ?? ''}`,
   );
   // IN_FILE: any *.hex name → TARGET.hex  (IAP_AP.hex, AP.hex, HT32.hex, …)
   s = s.replace(/^([ \t]*SET[ \t]+IN_FILE[ \t]*=)\S+\.hex[ \t]*$/im,  `$1${targetName}.hex`);
@@ -211,21 +234,28 @@ function parseBatPath(cmd: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Create batDir/SRecord/ and move any srec_*.exe files from batDir into it.
- * srec_make_combo.bat expects tools at %TOOL_PATH%\SRecord\srec_*.exe.
+ * Create batDir/SRecord/ and batDir/HexEncode/ and move tools into them.
+ * srec_make_combo.bat expects:
+ *   srec_*.exe     → %TOOL_PATH%\SRecord\
+ *   hex_encode.exe → %TOOL_PATH%\HexEncode\
+ *   Table.ini stays in %TOOL_PATH%\ root (hex_encode reads from CWD; combo bat copies it there)
  */
 function setupSRecordDir(batDir: string): void {
-  const srecDir = path.join(batDir, 'SRecord');
-  try { fs.mkdirSync(srecDir, { recursive: true }); } catch { return; }
+  const srecDir    = path.join(batDir, 'SRecord');
+  const hexEncDir  = path.join(batDir, 'HexEncode');
+  try { fs.mkdirSync(srecDir,   { recursive: true }); } catch { return; }
+  try { fs.mkdirSync(hexEncDir, { recursive: true }); } catch { /* non-fatal */ }
   let files: string[];
   try { files = fs.readdirSync(batDir); } catch { return; }
   for (const f of files) {
-    if (/^srec_.*\.exe$/i.test(f)) {
-      try {
-        fs.copyFileSync(path.join(batDir, f), path.join(srecDir, f));
-        try { fs.unlinkSync(path.join(batDir, f)); } catch { /* locked — harmless duplicate */ }
-      } catch { /* skip */ }
-    }
+    let destDir: string | undefined;
+    if (/^srec_.*\.exe$/i.test(f))                    destDir = srecDir;
+    else if (/^hex_encode\.exe$/i.test(f))            destDir = hexEncDir;
+    if (!destDir) continue;
+    try {
+      fs.copyFileSync(path.join(batDir, f), path.join(destDir, f));
+      try { fs.unlinkSync(path.join(batDir, f)); } catch { /* locked — harmless duplicate */ }
+    } catch { /* skip */ }
   }
 }
 
