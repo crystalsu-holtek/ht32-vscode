@@ -7,7 +7,7 @@
   "icon": "icons/ht32.png",
   "l10n": "./l10n",
   "engines": {
-    "vscode": "^1.106.3"
+    "vscode": "^1.107.0"
   },
   "os": [
     "win32"
@@ -689,7 +689,7 @@
   "devDependencies": {
     "@types/adm-zip": "^0.5.8",
     "@types/node": "^20.0.0",
-    "@types/vscode": "^1.106.3",
+    "@types/vscode": "^1.107.0",
     "@vscode/vsce": "^3.9.1",
     "esbuild": "^0.28.0",
     "ts-node": "^10.9.2",

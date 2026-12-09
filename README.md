@@ -52,7 +52,7 @@ A VS Code extension for **Holtek HT32** series Cortex-M microcontrollers (M0+/M3
 | Item | Description |
 |------|-------------|
 | **OS** | Windows x64 |
-| **VS Code** | 1.106.3 or later |
+| **VS Code** | 1.107.0 or later |
 | **Debug probe** | Holtek e-Link32 Pro or e-Link32 Lite; J-Link and ST-Link also supported |
 | **FWLib** | Required |
 

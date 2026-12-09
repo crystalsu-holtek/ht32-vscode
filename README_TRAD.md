@@ -52,7 +52,7 @@ Holtek HT32 系列 Cortex-M 微控制器（M0+/M3/M4）專用 VS Code 擴充功�
 | 項目 | 說明 |
 |------|------|
 | 作業系統 | Windows x64 |
-| VS Code | 1.106.3 以上 |
+| VS Code | 1.107.0 以上 |
 | 除錯器 | Holtek e-Link32 Pro / Lite；支援 J-Link、ST-Link |
 | FWLib | 需要 |
 
