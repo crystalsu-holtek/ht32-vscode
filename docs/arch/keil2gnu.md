@@ -11,7 +11,7 @@
 | `;/* … */`、`; * …` | `/* … */`（去掉 `;`） | C block comment 行保留 `/* */` 格式 |
 | `; comment` | `/* comment */` | 行首注解（與 template 風格一致） |
 | `code ; comment` | `code /* comment */` | inline 行尾注解 |
-| `name EQU value` | `.equ name, value` | 只發 `.equ`，不發 `#define`；條件組譯改用 `.if` 直接讀 `.equ` 值 |
+| `name EQU value` | `.equ name, value` | 只發 `.equ`，不發 `#define`；條件組譯改用 `.if` 直接讀 `.equ` 值；`val` 中的 `__Vectors` 自動 rename 為 `__interrupt_vector_cortex_m`（`\b` 防止誤觸 `__Vectors_End`） |
 | `AREA STACK, NOINIT, READWRITE` | `.section ".stack","aw",%nobits` + 完整 GCC 標籤 | 見「STACK/HEAP 完整 GCC 格式」 |
 | `AREA HEAP, NOINIT, READWRITE` | `.section ".heap","aw",%nobits` + 完整 GCC 標籤 | 同上 |
 | `AREA RESET, CODE/DATA, READONLY` | `.section .isr_vector,"a",%progbits` | Vector table 特例 |

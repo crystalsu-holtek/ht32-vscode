@@ -21,19 +21,36 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
   readonly name        = 'Holtek HT32 VS Code Extension';
   readonly extensionId = 'holtek.ht32-vscode';
 
-  private _api:            CppToolsApi | undefined;
-  private _ready           = false;
-  private _pendingNotify   = false;
-  private _projects:       BgEntry[]   = [];
-  private _activeBgAbsDir  = '';
+  private _api:              CppToolsApi | undefined;
+  private _ready             = false;
+  private _pendingNotify     = false;
+  private _disposed          = false;
+  private _projects:         BgEntry[]              = [];
+  private _activeBgAbsDir    = '';
+  private _retryDisposable:  vscode.Disposable | undefined;
 
   // ── 連接 cpptools API ──────────────────────────────────────────────────────
 
   async connect(log: (msg: string) => void = () => {}, logErr: (msg: string) => void = () => {}): Promise<void> {
-    log('CppTools provider: connecting...');
     const api = await getCppToolsApi(Version.v6);
     if (!api) {
-      logErr('CppTools provider: getCppToolsApi returned undefined (cpptools not available or version incompatible)');
+      log('CppTools provider: cpptools not ready, will retry on extension change');
+      // 等 cpptools 啟動後自動重試
+      this._retryDisposable = vscode.extensions.onDidChange(async () => {
+        const retryApi = await getCppToolsApi(Version.v6);
+        if (!retryApi || this._disposed || this._api) return;
+        this._api = retryApi;
+        this._retryDisposable?.dispose();
+        this._retryDisposable = undefined;
+        retryApi.registerCustomConfigurationProvider(this);
+        log(`CppTools provider: registered (api v${retryApi.getVersion()}) [retry]`);
+        if (!this._ready && this._pendingNotify) {
+          retryApi.notifyReady(this);
+          this._ready = true;
+          this._pendingNotify = false;
+          log('CppTools provider: notifyReady (deferred, retry)');
+        }
+      });
       return;
     }
     this._api = api;
@@ -169,6 +186,8 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
   }
 
   dispose(): void {
+    this._disposed = true;
+    this._retryDisposable?.dispose();
     this._api?.dispose();
   }
 

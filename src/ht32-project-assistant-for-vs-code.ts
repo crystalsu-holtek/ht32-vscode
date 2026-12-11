@@ -58,19 +58,52 @@ function logError(msg: string) { CHANNEL.appendLine(`[ERROR] ${msg}`); }
 
 /** ====== Shared Pseudoterminal helpers ====== */
 
-/** Accumulates streamed bytes and calls onLine for each complete line. */
-class LineSplitter {
-  private buf = '';
-  constructor(private readonly onLine: (raw: string) => void) {}
-  push(data: string): void {
-    this.buf += data;
-    let nl: number;
-    while ((nl = this.buf.indexOf('\n')) >= 0) {
-      this.onLine(this.buf.slice(0, nl).replace(/\r$/, ''));
-      this.buf = this.buf.slice(nl + 1);
+// Try to load node-pty from VS Code's own bundled copy (already compiled for the right Electron
+// version — no packaging needed).  Returns undefined if not found; caller falls back to spawn().
+// Typed as `any` to avoid a devDependency on node-pty just for its type declarations.
+let _vscodePty: any;  // undefined = not yet tried, null = tried and not found
+function loadVscodePty(): any {
+  if (_vscodePty !== undefined) return _vscodePty ?? undefined;
+  const roots = [
+    path.join(vscode.env.appRoot, 'node_modules', 'node-pty'),
+    path.join(vscode.env.appRoot, 'node_modules.asar', 'node-pty'),  // JS in asar, .node redirected to .asar.unpacked by Electron
+  ];
+  for (const r of roots) {
+    try {
+      _vscodePty = require(r);
+      logInfo(`loadVscodePty: loaded from ${r}`);
+      return _vscodePty;
+    } catch (e: any) {
+      logInfo(`loadVscodePty: require(${r}) failed — ${e?.message ?? e}`);
     }
   }
-  flush(): void { if (this.buf) { this.onLine(this.buf); this.buf = ''; } }
+  _vscodePty = null;
+  logInfo('loadVscodePty: not found in VS Code installation — will use spawn() fallback');
+  return undefined;
+}
+
+/** Accumulates streamed bytes and calls onLine for each complete line.
+ *  Splits on \r\n, \n, and bare \r so progress bars (pyOCD) display correctly.
+ *  `end` is '\r' for bare-CR lines (overwrite in place) and '\r\n' otherwise. */
+class LineSplitter {
+  private buf = '';
+  constructor(private readonly onLine: (raw: string, end: string) => void) {}
+  push(data: string): void {
+    this.buf += data;
+    let pos: number;
+    while ((pos = this.buf.search(/\r\n|\r|\n/)) >= 0) {
+      // If buf ends with a lone \r, wait for the next chunk — it might be the \r of a \r\n
+      // pair split across two PTY data events.  Consuming it now would misclassify it as
+      // bare-CR and the subsequent \n would fire a spurious blank line.
+      if (this.buf[pos] === '\r' && pos === this.buf.length - 1) break;
+      const isCRLF = this.buf[pos] === '\r' && this.buf[pos + 1] === '\n';
+      const isBareCR = this.buf[pos] === '\r' && !isCRLF;
+      const end = isBareCR ? '\r' : '\r\n';
+      this.onLine(this.buf.slice(0, pos), end);
+      this.buf = this.buf.slice(pos + (isCRLF ? 2 : 1));
+    }
+  }
+  flush(): void { if (this.buf) { this.onLine(this.buf, '\r\n'); this.buf = ''; } }
 }
 
 /** ====== ht32-build CustomExecution ====== */
@@ -113,7 +146,7 @@ class BuildPseudoterminal implements vscode.Pseudoterminal {
       if (!m || path.isAbsolute(m[1]) || !/\.(c|cpp|s|h)$/i.test(m[1])) return line;
       return path.resolve(this.cwd, m[1]) + line.slice(m[1].length);
     };
-    const splitter = new LineSplitter(raw => {
+    const splitter = new LineSplitter((raw, _end) => {
       let colored: string;
       if (/:\d+:\d+:\s+(?:fatal\s+)?error:/.test(raw)) { errors++;   colored = `\x1b[31m${toAbsLine(raw)}\x1b[0m`; }
       else if (/:\d+:\d+:\s+warning:/.test(raw))        { warnings++; colored = `\x1b[33m${toAbsLine(raw)}\x1b[0m`; }
@@ -169,7 +202,8 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
   private closeEmitter = new vscode.EventEmitter<number>();
   readonly onDidWrite = this.writeEmitter.event;
   readonly onDidClose = this.closeEmitter.event;
-  private proc?: ReturnType<typeof spawn>;
+  private proc?:    ReturnType<typeof spawn>;
+  private ptyProc?: any;
   private _cancelled = false;
 
   constructor(
@@ -179,7 +213,7 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
     private readonly passthrough: boolean = false,
   ) {}
 
-  open(_dims: vscode.TerminalDimensions | undefined): void {
+  open(dims: vscode.TerminalDimensions | undefined): void {
     // CustomExecution does not expand VS Code variables — resolve tokens at spawn time.
     const extFwd  = extensionPath.replace(/\\/g, '/');
     const wsRoot  = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
@@ -188,6 +222,8 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
     const resolvedExe  = resolve(this.exe);
     const resolvedArgs = this.args.map(resolve);
     const resolvedCwd  = resolve(this.cwd);
+    const cols = dims?.columns ?? 120;
+    const rows = dims?.rows    ?? 30;
     this.writeEmitter.fire(`\x1b]7;${vscode.Uri.file(resolvedCwd).toString()}\x07`);
     let done = false;
     const colorLine = (raw: string): string => {
@@ -195,19 +231,11 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
       if (OCD_WARNING_RE.test(raw)) return `\x1b[33m${raw}\x1b[0m`;
       return raw;
     };
-    const splitter = new LineSplitter(raw =>
-      this.writeEmitter.fire((this.passthrough ? raw : colorLine(raw)) + '\r\n')
+    const splitter = new LineSplitter((raw, end) =>
+      this.writeEmitter.fire((this.passthrough ? raw : colorLine(raw)) + end)
     );
-    this.proc = spawn(resolvedExe, resolvedArgs, { cwd: resolvedCwd, env: process.env, windowsHide: true });
-    this.proc.stdout?.on('data', (d: Buffer) => splitter.push(d.toString()));
-    this.proc.stderr?.on('data', (d: Buffer) => splitter.push(d.toString()));
-    this.proc.on('error', (err) => {
-      if (done) return;
-      done = true;
-      this.writeEmitter.fire(`\x1b[31mFailed to start: ${err.message}\x1b[0m\r\n`);
-      this.closeEmitter.fire(1);
-    });
-    this.proc.on('close', (code) => {
+    const env = { ...process.env, PYTHONUNBUFFERED: '1', FORCE_COLOR: '1', COLUMNS: String(cols) };
+    const onClose = (code: number | null) => {
       if (done) return;
       done = true;
       splitter.flush();
@@ -217,10 +245,45 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
       const label = cancelled ? vscode.l10n.t('Download cancelled') : failed ? vscode.l10n.t('Download failed') : vscode.l10n.t('Download complete');
       this.writeEmitter.fire(`${color}${label}\x1b[0m\r\n`);
       this.closeEmitter.fire(code ?? (cancelled ? 1 : 0));
+    };
+
+    // PTY path: pyOCD sees a real TTY → progress bars animate correctly.
+    const ptyLib = loadVscodePty();
+    if (ptyLib) {
+      try {
+        this.ptyProc = ptyLib.spawn(resolvedExe, resolvedArgs, {
+          name: 'xterm-256color', cols, rows, cwd: resolvedCwd, env,
+        });
+        this.ptyProc.onData((data: string) => splitter.push(data));
+        this.ptyProc.onExit(({ exitCode }: { exitCode: number }) => onClose(exitCode));
+        return;
+      } catch (err: any) {
+        logWarn(`DownloadPseudoterminal: PTY spawn failed (${err?.message ?? err}) — falling back to pipe`);
+      }
+    }
+
+    // Fallback: spawn with pipe (progress bars may not animate without a real TTY).
+    this.proc = spawn(resolvedExe, resolvedArgs, { cwd: resolvedCwd, env, windowsHide: true });
+    this.proc.stdout?.on('data', (d: Buffer) => splitter.push(d.toString()));
+    this.proc.stderr?.on('data', (d: Buffer) => splitter.push(d.toString()));
+    this.proc.on('error', (err) => {
+      if (done) return;
+      done = true;
+      this.writeEmitter.fire(`\x1b[31mFailed to start: ${err.message}\x1b[0m\r\n`);
+      this.closeEmitter.fire(1);
     });
+    this.proc.on('close', (code) => onClose(code));
   }
 
-  close(): void { this._cancelled = true; this.proc?.kill(); }
+  setDimensions(dims: vscode.TerminalDimensions): void {
+    this.ptyProc?.resize(dims.columns, dims.rows);
+  }
+
+  close(): void {
+    this._cancelled = true;
+    this.ptyProc?.kill();
+    this.proc?.kill();
+  }
 }
 
 /** ====== ht32-postbuild CustomExecution ====== */
@@ -250,7 +313,7 @@ class PostBuildPseudoterminal implements vscode.Pseudoterminal {
     this.writeEmitter.fire(`\x1b]7;${vscode.Uri.file(resolvedCwd).toString()}\x07`);
     this.writeEmitter.fire(`\x1b[2m${this.command}\x1b[0m\r\n`);
     let done = false;
-    const splitter = new LineSplitter(raw => this.writeEmitter.fire(raw + '\r\n'));
+    const splitter = new LineSplitter((raw, end) => this.writeEmitter.fire(raw + end));
     const isWin = process.platform === 'win32';
     const sep   = isWin ? ';' : ':';
     const PATH  = this.extraPath.length
@@ -314,7 +377,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   CHANNEL.show(true);
   logInfo(vscode.l10n.t('Extension activating...'));
   ht32CppToolsProvider.setLog(() => {});
-  ht32CppToolsProvider.connect(() => {}, msg => logWarn(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
+  ht32CppToolsProvider.connect(msg => logInfo(msg), msg => logWarn(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
 
   // 只在 extensionPath 改變時（升版後首次啟動）才寫入，避免每次啟動都寫 settings.json
   // 存 forward slash：${config:ht32.internal.extensionRoot} 展開後直接給 OpenOCD TCL 用，反斜線會被 TCL 當 escape 吃掉

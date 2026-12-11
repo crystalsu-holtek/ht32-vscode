@@ -598,9 +598,11 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
     ].join('\r\n');
     const batAbs = path.join(outDirAbs, 'gen_syms_ld.bat');
     fs.writeFileSync(batAbs, batContent, 'utf8');
-    // Use backslash path in cmd /c "..." so PowerShell→cmd.exe path parsing is unambiguous
+    // Path relative to wsRoot (HT32_VSCode/) — same convention as "afterbuild.bat ..." postBuildCmds.
+    // PostBuildPseudoterminal already wraps the command in `cmd /c`; adding another layer causes
+    // Node.js arg escaping to produce literal \" in the bat path, breaking cmd lookup.
     const batRel = path.relative(path.dirname(outDirAbs), batAbs);  // natural backslashes
-    symdefsPostBuildCmd = `cmd /c "${batRel}"`;
+    symdefsPostBuildCmd = batRel;
   }
 
   const finalPostBuildCmd = [uvPostBuildCmd, symdefsPostBuildCmd].filter(Boolean).join(' && ');
@@ -1118,6 +1120,9 @@ export function keil2gnu(
       val = val.replace(/"(.)"/g, "'$1'");
       // 運算子轉換
       val = keilOperators(val);
+      // __Vectors label is renamed to __interrupt_vector_cortex_m throughout; fix references in val too.
+      // \b ensures __Vectors_End is not affected.
+      val = val.replace(/\b__Vectors\b/g, '__interrupt_vector_cortex_m');
       // .equ only — no #define duplicate.
       // Conditionals now use .if (GAS directive) which reads .equ values directly.
       out.push(`${equM[1]}.equ ${name}, ${val}`);
