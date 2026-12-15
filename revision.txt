@@ -2,6 +2,78 @@
 Holtek HT32 VS Code Extension — Revision History
 ================================================================================
 
+v0.3.4  (from v0.3.3)
+--------------------------------------------------------------------------------
+
+新功能
+- Recent Projects：新增 `ht32.openRecentProjectMenu` 命令與 TreeView 按鈕（history icon）；
+  QuickPick 列出最近開啟的 `.ht32vs`，支援名稱 + 路徑搜尋；選取後移至 recent list 頂端
+- Settings Webview Multi-project 專案切換列：
+  Multi-project 時，Settings Webview 頂部新增專案選擇 tab bar（`switchProject`）與「Common」分頁；
+  `switchToCommon` 函式顯示通用設定並隱藏所有專案面板
+- DFP Pack 自動更新改善：新增 `findOutdatedDfpPacks`（查詢 Holtek.pidx）與
+  `downloadOutdatedPacks`，只下載比本機版本新的 pack，取代原本全量下載邏輯
+- Stale serial 自動清除：Adapter serial 過期時自動重新產生 tasks.json 移除舊 `--probe` 參數
+
+================================================================================
+
+v0.3.5  (from v0.3.4)
+--------------------------------------------------------------------------------
+
+新功能
+- srec_make.bat 自動 migration（`patchSrecMakeBat`）：
+  Convert uVision / HT32-IDE 後若偵測到 legacy srec_make.bat（v01–v16），
+  自動修正工具路徑（SREC_INFO/CAT/CMP/EN_CMD → `%~dp0` 相對路徑）、
+  移除 xcopy 複製舊工具的區塊、REM 掉 Keil-only 的 fromelf 行、
+  FPATH/FPATH2/FPATHCRC/FPATHIAP 路徑由 `.\HT32\<IC>\` 改為 `<subproject>\build\`；
+  patchSrecMakeBat 保留使用者已設定的 APSEQ/CMP_RESULT 等值
+- hex_encode migration：保留 Table.ini xcopy 區塊（hex_encode 從 CWD 讀取），
+  移除 srec/hex_encode exe 的 DEL 與 xcopy 行，
+  HEX_ENCODE 工具路徑改為 `%~dp0hex_encode.exe`，直接呼叫的 `hex_encode` 改用 `%HEX_ENCODE%`；
+  createComboToolDirs：在 bat 目錄建立 SRecord/ 與 HexEncode/ 子目錄並移入對應工具
+
+================================================================================
+
+v0.3.6  (from v0.3.5)
+--------------------------------------------------------------------------------
+
+新功能
+- clangd 衝突提示：啟動時若偵測到 clangd 擴充套件已安裝，顯示 modal 警告並提供「在擴充套件頁面中停用」按鈕；
+  以 globalState 記錄已提示，每次安裝只顯示一次
+- 非 ASCII 路徑驗證：Create Project webview 在輸入時即時顯示錯誤訊息並停用 Generate 按鈕；
+  Convert uVision / HT32-IDE / Create Project 後端亦加入 modal 錯誤攔截，防止含中文路徑的專案建立
+- tasks.json `cwd` 改為 `${workspaceFolder}/Project_52352` 相對路徑（`bgCwdOf`），
+  新增 `resolveWsVar` 在 task 執行時展開，取代硬寫絕對路徑
+- launch.json `--elf` 改為使用 `${workspaceFolder}` 前綴（與 `--config` 一致），cortex-debug 自動展開
+- workspace-scope 設定寫入 `.code-workspace`：
+  `writeCodeWorkspace`（建立時）與 `writeMakefileToolsSettings`（開啟/儲存時，setIfAbsent）
+  均寫入 `makefile.configureOnOpen`、`cmake.configureOnOpen`、`cortex-debug.variableUseNaturalFormat`、
+  `C_Cpp.intelliSenseEngine`、`clangd.enabled`，確保 cortex-debug 等不讀 resource-scope 的擴充套件正確套用設定
+
+修正
+- keil2gnu EQU handler：在 val 中補上 `\b__Vectors\b` rename（→ `__interrupt_vector_cortex_m`）
+  根因：IAP startup 含 `__Vectors_Size EQU __Vectors_End - __Vectors`，Rule 7 轉為
+  `.equ __Vectors_Size, __Vectors_End - __Vectors`，`__Vectors` 未改名 → 組譯器未定義符號錯誤；
+  `\b` 確保 `__Vectors_End` 不受影響
+- symdefsPostBuildCmd：移除多餘的 `cmd /c "..."` 包裝
+  根因：PostBuildPseudoterminal 已以 `spawn('cmd', ['/c', cmd])` 執行，
+  再包一層 `cmd /c "..."` 後 Node.js arg escaping 產生 literal `\"` 導致 bat 路徑無法解析
+- LineSplitter 改為同時辨識 `\r\n`、`\n`、bare `\r`，並修正 CRLF 被 PTY onData 切開時的假空行問題
+  根因：pyOCD progress bar 以 `\r` 覆寫同一行；原本只分割 `\n`，progress bar 無法逐格顯示；
+  新增 bare-CR split 後，若 `\r` 落在 chunk 末尾（後面的 `\n` 在下個 chunk），
+  誤判為 bare-CR → 下個 chunk 的 `\n` 在 index 0 觸發空行；
+  修正：`buf[pos] === '\r' && pos === buf.length - 1` 時 break，等下次 push
+- DownloadPseudoterminal 改用 PTY（VS Code 內建 node-pty）：pyOCD 偵測到真實 TTY → progress bar 動畫正常顯示
+  載入路徑：`node_modules/node-pty` → `node_modules.asar/node-pty`（已編譯，與 Electron 版本吻合）；
+  找不到時 fallback 為原 spawn() pipe 模式；新增 `setDimensions()` 支援 terminal resize
+- openHt32vsFile：加入 `addRecentProject()` 呼叫，補上 double-click `.ht32vs` / cold-start 未加入 recent 的漏洞
+  根因：double-click 走 `resolveCustomTextEditor` / `onDidOpenTextDocument`，
+  兩條路徑直接呼叫 `openHt32vsFile`，未呼叫 `addRecentProject`
+- cpptoolsProvider.connect()：cpptools 未就緒時改為 retry on `vscode.extensions.onDidChange`，
+  取代原本的一次性 logErr；新增 `_disposed` guard 防止 dispose 後繼續操作
+
+================================================================================
+
 v0.3.3  (from v0.3.2)
 --------------------------------------------------------------------------------
 

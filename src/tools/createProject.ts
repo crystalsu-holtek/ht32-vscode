@@ -571,12 +571,14 @@ function buildCreateProjectHtml(stored: FwlibStoredEntry[], defaultFolder: strin
     typeToSelect:    vscode.l10n.t('Type to select…'),
     errorPH:         vscode.l10n.t('— Error —'),
   };
+  const errNonAscii  = vscode.l10n.t('Path contains non-ASCII characters (e.g. Chinese). GDB does not support such paths.');
   const stringsJson = escScript(JSON.stringify({
     generate:      s.generate,
     generating:    s.generating,
     selectFwFirst: s.selectFwFirst,
     typeToSelect:  s.typeToSelect,
     errorPH:       s.errorPH,
+    errNonAscii,
   }));
 
   const recentRows = stored.map((e, i) => `
@@ -738,6 +740,7 @@ ${stored.length > 0 ? `<div class="row">
     <input type="text" id="projectFolder" placeholder="${escHtml(s.phFolder)}" oninput="folderManuallyEdited=true;checkReady()">
     <button class="btn-secondary" id="browseFolderBtn" onclick="browseFolder()">${escHtml(s.browse)}</button>
   </div>
+  <div id="folderErrorMsg" style="display:none;color:var(--vscode-inputValidation-errorForeground);font-size:0.85em;margin-top:2px;"></div>
 </div>
 
 <div class="footer">
@@ -980,7 +983,25 @@ function checkReady() {
   const fwlib  = document.getElementById('fwlibPath').value.trim();
   const name   = document.getElementById('projectName').value.trim();
   const folder = document.getElementById('projectFolder').value.trim();
-  const ok = fwlib && currentSeries && mcuSelectedValue && /^[\\w.-]+$/.test(name) && folder;
+  const nonAscii = /[^\\x00-\\x7F]/;
+  const fwlibNonAscii  = fwlib  && nonAscii.test(fwlib);
+  const folderNonAscii = folder && nonAscii.test(folder);
+  const fwlibErrEl  = document.getElementById('fwlibErrorMsg');
+  const folderErrEl = document.getElementById('folderErrorMsg');
+  if (fwlibNonAscii) {
+    fwlibErrEl.textContent = STRINGS.errNonAscii;
+    fwlibErrEl.style.display = 'block';
+  } else {
+    fwlibErrEl.style.display = 'none';
+  }
+  if (folderNonAscii) {
+    folderErrEl.textContent = STRINGS.errNonAscii;
+    folderErrEl.style.display = 'block';
+  } else {
+    folderErrEl.style.display = 'none';
+  }
+  const ok = fwlib && currentSeries && mcuSelectedValue && /^[\\w.-]+$/.test(name) && folder
+             && !fwlibNonAscii && !folderNonAscii;
   document.getElementById('generateBtn').disabled = !ok;
 }
 

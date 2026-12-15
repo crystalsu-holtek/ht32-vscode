@@ -86,6 +86,11 @@ export function writeCodeWorkspace(ht32vsPath: string, bgDirNames: string[]): st
       'search.exclude': { '**/build/**': true },
       'C_Cpp.default.compileCommands':
         `\${workspaceFolder:${wsFolderName}}/${primaryBg}/compile_commands.json`,
+      'makefile.configureOnOpen':              false,
+      'cmake.configureOnOpen':                 false,
+      'cortex-debug.variableUseNaturalFormat': false,
+      'C_Cpp.intelliSenseEngine':              'default',
+      'clangd.enabled':                        false,
     },
   };
 

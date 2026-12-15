@@ -71,14 +71,11 @@ function loadVscodePty(): any {
   for (const r of roots) {
     try {
       _vscodePty = require(r);
-      logInfo(`loadVscodePty: loaded from ${r}`);
       return _vscodePty;
-    } catch (e: any) {
-      logInfo(`loadVscodePty: require(${r}) failed — ${e?.message ?? e}`);
+    } catch {
     }
   }
   _vscodePty = null;
-  logInfo('loadVscodePty: not found in VS Code installation — will use spawn() fallback');
   return undefined;
 }
 
@@ -104,6 +101,14 @@ class LineSplitter {
     }
   }
   flush(): void { if (this.buf) { this.onLine(this.buf, '\r\n'); this.buf = ''; } }
+}
+
+/** Resolve ${workspaceFolder} in task definition strings. */
+function resolveWsVar(value: string, scope: vscode.TaskScope | vscode.WorkspaceFolder | undefined): string {
+  const folder = scope instanceof Object && 'uri' in scope
+    ? (scope as vscode.WorkspaceFolder).uri.fsPath
+    : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+  return value.replace(/\$\{workspaceFolder\}/g, folder);
 }
 
 /** ====== ht32-build CustomExecution ====== */
@@ -393,6 +398,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
     setTimeout(() => vscode.commands.executeCommand('workbench.trust.manage'), 500);
   }
 
+  checkAndHandleClangd(ctx);
+
 
   if (ctx.globalState.get('ht32.focusOnActivate')) {
     ctx.globalState.update('ht32.focusOnActivate', false);
@@ -474,7 +481,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
       const def = e.execution.task.definition as Ht32BuildTaskDef;
       if (def.type !== 'ht32-build') return;
       if (e.exitCode === 0) return;
-      const buildDir = path.join(def.cwd, 'build');
+      const resolvedDefCwd = resolveWsVar(def.cwd, e.execution.task.scope);
+      const buildDir = path.join(resolvedDefCwd, 'build');
       if (!fs.existsSync(buildDir)) return;
       try {
         for (const f of fs.readdirSync(buildDir)) {
@@ -498,13 +506,14 @@ export async function activate(ctx: vscode.ExtensionContext) {
           vscode.window.showErrorMessage(vscode.l10n.t('ht32-build task is missing required field "cwd". Please regenerate tasks.json.'));
           return undefined;
         }
+        const resolvedCwd = resolveWsVar(def.cwd, task.scope);
         const resolved = new vscode.Task(
           def,
           task.scope ?? vscode.TaskScope.Workspace,
           task.name,
           'ht32',
           new vscode.CustomExecution(async () =>
-            new BuildPseudoterminal(def.make ?? 'make', def.args ?? [], def.cwd, def.extraPath ?? [])
+            new BuildPseudoterminal(def.make ?? 'make', def.args ?? [], resolvedCwd, def.extraPath ?? [])
           ),
           task.problemMatchers,
         );
@@ -530,7 +539,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
           task.name,
           'ht32',
           new vscode.CustomExecution(async () =>
-            new DownloadPseudoterminal(def.exe, def.args ?? [], def.cwd, def.passthrough ?? false)
+            new DownloadPseudoterminal(def.exe, def.args ?? [], resolveWsVar(def.cwd, task.scope), def.passthrough ?? false)
           ),
           task.problemMatchers,
         );
@@ -2540,6 +2549,7 @@ async function autoAttachProjectFromWorkspace(ctx: vscode.ExtensionContext, tree
 
       return true;
     }
+
   }
   statusItem.hide();
   return false;
@@ -2564,6 +2574,21 @@ function buildGenDirName(uvprojxPath: string, _isMulti: boolean = false): string
 function createProjectCommand(ctx: vscode.ExtensionContext, tree: ProjectTreeProvider, treeView: vscode.TreeView<vscode.TreeItem>) {
   const defaultFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   openCreateProjectPanel(ctx, defaultFolder, async (result) => {
+    const nonAsciiRe = /[^\x00-\x7F]/;
+    if (nonAsciiRe.test(result.projectFolder)) {
+      vscode.window.showErrorMessage(
+        vscode.l10n.t('Project path contains non-ASCII characters (e.g. Chinese). GDB does not support such paths. Please choose a path with ASCII characters only.\n\n{0}', result.projectFolder),
+        { modal: true }
+      );
+      return;
+    }
+    if (nonAsciiRe.test(result.fwlibPath)) {
+      vscode.window.showErrorMessage(
+        vscode.l10n.t('FWLib path contains non-ASCII characters (e.g. Chinese). GDB does not support such paths. Please choose a path with ASCII characters only.\n\n{0}', result.fwlibPath),
+        { modal: true }
+      );
+      return;
+    }
     const cpBgDir = path.join(computeWsOpenRoot(result.projectFolder), result.projectName);
     if (fs.existsSync(cpBgDir)) {
       const continueLabel = vscode.l10n.t('Continue');
@@ -2721,6 +2746,7 @@ async function openProjectCommand(ctx: vscode.ExtensionContext, tree: ProjectTre
 
 /** Open a .ht32vs project file: set it as active and open the .code-workspace if needed. */
 async function openHt32vsFile(ctx: vscode.ExtensionContext, tree: ProjectTreeProvider, ht32vsPath: string) {
+  await addRecentProject(ctx, ht32vsPath);
   const bgParentDir  = path.dirname(ht32vsPath);
   const fileName     = path.basename(ht32vsPath);
   const baseName     = path.basename(ht32vsPath, '.ht32vs');
@@ -2935,6 +2961,14 @@ async function convertUvision(ctx: vscode.ExtensionContext, tree: ProjectTreePro
   const picked = await pickFile('uVision Project / Workspace', ['uvprojx', 'uvmpw'], getLastBrowseUri(ctx));
   if (!picked) return;
   saveLastBrowseDir(ctx, picked);
+
+  if (/[^\x00-\x7F]/.test(picked)) {
+    vscode.window.showErrorMessage(
+      vscode.l10n.t('Project path contains non-ASCII characters (e.g. Chinese). GDB does not support such paths. Please choose a path with ASCII characters only.\n\n{0}', picked),
+      { modal: true }
+    );
+    return;
+  }
 
   // toConvert：要轉換的 uvprojx 清單（含 isActive 資訊）
   let toConvert: Array<{ uvprojx: string; isActive: boolean }>;
@@ -3177,6 +3211,15 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
     return;
   }
 
+  const nonAsciiDir = projectDirs.find(d => /[^\x00-\x7F]/.test(d));
+  if (nonAsciiDir) {
+    vscode.window.showErrorMessage(
+      vscode.l10n.t('Project path contains non-ASCII characters (e.g. Chinese). GDB does not support such paths. Please choose a path with ASCII characters only.\n\n{0}', nonAsciiDir),
+      { modal: true }
+    );
+    return;
+  }
+
   // isMulti: more than one project, OR a single project that has siblings —
   // in either case each project gets its own build-gen-{suffix}/ directory.
   const isMulti = projectDirs.length > 1 || (() => {
@@ -3316,6 +3359,24 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
   });
 }
 
+async function checkAndHandleClangd(ctx: vscode.ExtensionContext) {
+  const clangdExt = vscode.extensions.getExtension('llvm-vs-code-extensions.vscode-clangd');
+  if (!clangdExt) { return; }
+  if (ctx.globalState.get('ht32.clangdWarningDismissed')) { return; }
+
+  const BTN_OPEN = vscode.l10n.t('在擴充套件頁面中停用');
+  const action = await vscode.window.showWarningMessage(
+    vscode.l10n.t('偵測到 clangd 擴充套件已啟用，可能會與目前的 C/C++ (cpptools) 設定衝突。建議在此工作區停用 clangd。'),
+    { modal: true },
+    BTN_OPEN
+  );
+
+  await ctx.globalState.update('ht32.clangdWarningDismissed', true);
+  if (action === BTN_OPEN) {
+    await vscode.commands.executeCommand('extension.open', 'llvm-vs-code-extensions.vscode-clangd');
+  }
+}
+
 /** ====== tasks.json & launch.json ====== */
 function writeMakefileToolsSettings(root: string, bgDirs: string[], gccPath?: string) {
   const vscodeDir = path.join(root, '.vscode');
@@ -3352,16 +3413,25 @@ function writeMakefileToolsSettings(root: string, bgDirs: string[], gccPath?: st
   if (LOG_WRITE) logInfo(`Write → ${path.join(path.basename(path.dirname(settingsPath)), path.basename(settingsPath)).replace(/\\/g, '/')}`);
   fs.writeFileSync(settingsPath, JSON.stringify(data, null, 2));
 
-  // 清掉 .code-workspace workspace-level 的舊 compileCommands 設定，
-  // 避免套用到 utilities/src 等 library workspace folder 導致 cpptools 在那裡找錯 compile_commands.json。
+  // Sync workspace-scoped settings to .code-workspace so extensions that read settings
+  // without a resource URI (cortex-debug, clangd, etc.) see the correct values.
   const wsFile = vscode.workspace.workspaceFile?.fsPath;
   if (wsFile && wsFile.toLowerCase().endsWith('.code-workspace') && fs.existsSync(wsFile)) {
     try {
       const wsData = JSON.parse(fs.readFileSync(wsFile, 'utf8'));
-      if (wsData.settings && 'C_Cpp.default.compileCommands' in wsData.settings) {
-        delete wsData.settings['C_Cpp.default.compileCommands'];
-        fs.writeFileSync(wsFile, JSON.stringify(wsData, null, 2));
-        if (LOG_WRITE) logInfo(`Write → ${path.basename(wsFile)} (removed stale compileCommands)`);
+      wsData.settings ??= {};
+      let changed = false;
+      const setIfAbsent = (k: string, v: unknown) => {
+        if (!(k in wsData.settings)) { wsData.settings[k] = v; changed = true; }
+      };
+      setIfAbsent('makefile.configureOnOpen',              false);
+      setIfAbsent('cmake.configureOnOpen',                 false);
+      setIfAbsent('cortex-debug.variableUseNaturalFormat', false);
+      setIfAbsent('C_Cpp.intelliSenseEngine',              'default');
+      setIfAbsent('clangd.enabled',                        false);
+      if (changed) {
+        fs.writeFileSync(wsFile, JSON.stringify(wsData, null, 2) + '\n', 'utf8');
+        if (LOG_WRITE) logInfo(`Write → ${path.basename(wsFile)} (workspace settings synced)`);
       }
     } catch { /* non-critical */ }
   }
@@ -4549,7 +4619,6 @@ function buildPyocdServerConfigs(params: {
   configName:       string;
   attachName:       string;
   bgExecutable:     string;
-  elfAbsPath:       string;              // absolute path for --elf (RTOS symbol lookup; harmless on non-RTOS projects)
   bgTargetId:       string;
   bgSvdEntry:       object;
   packPaths:        string[];             // all matching packs newest-first; each becomes --pack
@@ -4563,10 +4632,9 @@ function buildPyocdServerConfigs(params: {
   cwd:              string;
   signalFile:       string;              // per-project signal file path; read by extension on session start
 }): [object, object] {
-  const { configName, attachName, bgExecutable, elfAbsPath, bgTargetId, bgSvdEntry,
+  const { configName, attachName, bgExecutable, bgTargetId, bgSvdEntry,
           packPaths, pyocdYamlRef, adapterSerial, adapterSpeed,
           debugLevel, gdbPath, serverpath, debugBuildTask, cwd, signalFile } = params;
-
   const serverArgs: string[] = ['-t', bgTargetId];
   for (const p of packPaths) { serverArgs.push('--pack', p); }
   if (pyocdYamlRef) { serverArgs.push('--config', pyocdYamlRef); }
@@ -4578,7 +4646,7 @@ function buildPyocdServerConfigs(params: {
   if (debugLevel >= 3)      { serverArgs.push('-v', '-v'); }   // DEBUG / DEBUG_IO
   else if (debugLevel >= 2) { serverArgs.push('-v'); }          // INFO
   // level <= 1: no flag — pyocd default is already WARNING (level 0 removed)
-  serverArgs.push('--elf', elfAbsPath);
+  serverArgs.push('--elf', bgExecutable);
 
   const PYOCD_READY_REGEX = '[Gg][Dd][Bb].*[Ss]erver.*[Pp]ort[: ]*[0-9]';
 
@@ -4963,7 +5031,7 @@ async function generateTasksAndLaunchAndMakefile(
         label:          compileLabel(bg),
         type:           'ht32-build',
         make:           makePathFull ?? 'make',
-        cwd:            path.join(bgParentDir, bg),
+        cwd:            bgCwdOf(bg),
         args:           ['-j', '--output-sync=line', '--no-print-directory'],
         extraPath:      extraPathDirs,
         problemMatcher: [makeGccProblemMatcher()],
@@ -4992,7 +5060,7 @@ async function generateTasksAndLaunchAndMakefile(
         label:          buildLabel(bg),
         type:           'ht32-build',
         make:           makePathFull ?? 'make',
-        cwd:            path.join(bgParentDir, bg),
+        cwd:            bgCwdOf(bg),
         args:           ['-j', '--output-sync=line', '--no-print-directory'],
         extraPath:      extraPathDirs,
         problemMatcher: [makeGccProblemMatcher()],
@@ -5264,12 +5332,10 @@ async function generateTasksAndLaunchAndMakefile(
       const { size: waSz } = resolveRamWorkArea(bgDevice, extensionPath);
       const workAreaSz  = waSz ?? 0x20000;
       const signalFile  = generatePyocdFiles(path.join(bgParentDir, bg), packPaths, enabledFlashLoaders, workAreaSz, bgInternalFlashEnd, projSettings.smartFlash, projSettings.eraseMode, projSettings.ramAlgoStart, projSettings.ramAlgoSize);
-      const elfAbsPath  = bgExecutable.replace('${workspaceFolder}', root.replace(/\\/g, '/'));
       const [debugCfg, attachCfg] = buildPyocdServerConfigs({
         configName,
         attachName,
         bgExecutable,
-        elfAbsPath,
         bgTargetId,
         bgSvdEntry,
         packPaths,
