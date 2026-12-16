@@ -32,9 +32,15 @@ interface ObjPlacement {
   sects:   string[];  // resolved GNU section patterns
 }
 
+export interface ScatterWarning {
+  key:   string;
+  args?: string[];
+  line?: number;   // 1-based line in the scatter source file
+}
+
 export interface Scatter2LdResult {
   ld:             string;
-  warnings:       string[];
+  warnings:       ScatterWarning[];
   codeRegionName: string;   // ldName of the exec region containing RESET (main code flash)
   ramRegionName:  string;   // ldName of the first xrw exec region
 }
@@ -77,6 +83,25 @@ function parseNum(s: string): number {
 
 function hex(n: number): string {
   return '0x' + n.toString(16).toUpperCase().padStart(8, '0');
+}
+
+const BARE_OBJ_RE = /\b\w[\w.]*\.o\b(?!\s*\()/g;
+
+export const WARN_BARE_OBJ_FLASH = 'Region "{0}" at {1}: bare object(s) [{2}] auto-placed with .rodata/.data sections. Verify section names match actual .c content.';
+export const WARN_OBJ_PINNED     = 'Region "{0}" at {1}: "{2}" → pinned to {3} as [{4}]. Verify section names match actual .c/.s content.';
+
+/** Return 1-based line number of "NAME BASE" in original scatter source, skipping commented lines. */
+function findExecRegionLine(src: string, name: string, base: number): number {
+  const esc  = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hexU = '0x' + base.toString(16).toUpperCase();
+  const dec  = base.toString(10);
+  const re   = new RegExp(`\\b${esc}\\b[^\\S\\r\\n]+(${hexU}|${dec})\\b`, 'i');
+  const lines = src.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const noComment = lines[i].replace(/;.*$/, '');
+    if (re.test(noComment)) return i + 1;
+  }
+  return 1;
 }
 
 
@@ -272,7 +297,7 @@ function buildFromTemplate(
   customSections: CustomSection[],
   flashRegion:    MemRegion | undefined,
   ramRegion:      MemRegion | undefined,
-  warnings:       string[]
+  warnings:       ScatterWarning[]
 ): Scatter2LdResult {
   let out = templateLd;
 
@@ -281,7 +306,7 @@ function buildFromTemplate(
   const flashRe = /^FLASH\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*[^,]+,\s*LENGTH\s*=\s*[^\r\n]+/m;
   if (flashRegion) {
     if (!flashRe.test(out)) {
-      warnings.push('Template MEMORY patch failed: FLASH entry not found — verify template has standard FLASH region.');
+      warnings.push({ key: 'Template MEMORY patch failed: FLASH entry not found — verify template has standard FLASH region.' });
     } else if (flashRegion.length > 0) {
       out = out.replace(flashRe, `FLASH (rx)     : ORIGIN = ${hex(flashRegion.origin)}, LENGTH = ${hex(flashRegion.length)}`);
     } else if (flashRegion.origin !== 0) {
@@ -289,21 +314,21 @@ function buildFromTemplate(
       out = out.replace(flashRe, m => m.replace(/ORIGIN\s*=\s*[\w.]+/, `ORIGIN = ${hex(flashRegion.origin)}`));
     }
   } else {
-    warnings.push('No ROM/FLASH region found in scatter file — FLASH MEMORY entry not patched.');
+    warnings.push({ key: 'No ROM/FLASH region found in scatter file.' });
   }
 
   // ── Patch MEMORY: RAM ──────────────────────────────────────────────────────
   const ramRe = /^RAM\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*[^,]+,\s*LENGTH\s*=\s*[^\r\n]+/m;
   if (ramRegion) {
     if (!ramRe.test(out)) {
-      warnings.push('Template MEMORY patch failed: RAM entry not found — verify template has standard RAM region.');
+      warnings.push({ key: 'Template MEMORY patch failed: RAM entry not found — verify template has standard RAM region.' });
     } else if (ramRegion.length > 0) {
       out = out.replace(ramRe, `RAM (xrw)      : ORIGIN = ${hex(ramRegion.origin)}, LENGTH = ${hex(ramRegion.length)}`);
     } else if (ramRegion.origin !== 0x20000000) {
       out = out.replace(ramRe, m => m.replace(/ORIGIN\s*=\s*[\w.]+/, `ORIGIN = ${hex(ramRegion.origin)}`));
     }
   } else {
-    warnings.push('No RAM region found in scatter file — RAM MEMORY entry not patched.');
+    warnings.push({ key: 'No RAM region found in scatter file.' });
   }
 
   // ── Insert extra MEMORY regions (IAP, SPIM, EXT_RAM, etc.) ────────────────
@@ -333,7 +358,7 @@ function buildFromTemplate(
     ).join('\n');
     const prev = out;
     out = out.replace(/(MEMORY\s*\{)([\s\S]*?)(\})/, `$1$2${lines}\n$3`);
-    if (out === prev) warnings.push('Template MEMORY patch failed: could not locate MEMORY block to insert extra regions.');
+    if (out === prev) warnings.push({ key: 'Template MEMORY patch failed: could not locate MEMORY block to insert extra regions.' });
   }
 
   // ── Extra SECTIONS blocks ──────────────────────────────────────────────────
@@ -368,7 +393,7 @@ function buildFromTemplate(
     const rxText = rxSectParts.join('\n\n');
     const prev = out;
     out = out.replace(/([ \t]*\.isr_vector\b)/, `${rxText}\n\n$1`);
-    if (out === prev) warnings.push('Template SECTIONS patch failed: could not locate .isr_vector to insert flash sections.');
+    if (out === prev) warnings.push({ key: 'Template SECTIONS patch failed: could not locate .isr_vector to insert flash sections.' });
   }
 
   // Insert rw sections just before /DISCARD/
@@ -376,7 +401,7 @@ function buildFromTemplate(
     const rwText = rwSectParts.join('\n\n');
     const prev = out;
     out = out.replace(/([ \t]*\/DISCARD\/)/, `${rwText}\n\n  $1`);
-    if (out === prev) warnings.push('Template SECTIONS patch failed: could not locate /DISCARD/ to insert RAM sections.');
+    if (out === prev) warnings.push({ key: 'Template SECTIONS patch failed: could not locate /DISCARD/ to insert RAM sections.' });
   }
 
   return { ld: out, warnings, codeRegionName: 'FLASH', ramRegionName: 'RAM' };
@@ -395,7 +420,7 @@ export function scatter2ld(
   } = {}
 ): Scatter2LdResult {
 
-  const warnings: string[] = [];
+  const warnings: ScatterWarning[] = [];
   const cleaned = stripComments(sctContent);
   const topBlocks = parseBlocks(cleaned);
 
@@ -419,6 +444,7 @@ export function scatter2ld(
       // classifyAddr is used only to determine rx/xrw attrs — never for naming.
       const { attrs } = classifyAddr(er.base);
       const ldName     = assignLdName(er.name);
+      const erLine     = findExecRegionLine(sctContent, er.name, er.base);
       const hasCode     = /\bRESET\b/.test(er.body);
       const hasData     = /\+RW|\+ZI/.test(er.body);
       const binarySects = hasCode ? [] : extractObjSectionNames(er.body);
@@ -443,7 +469,7 @@ export function scatter2ld(
       }
 
       if (length === 0 && attrs !== 'xrw' && !hasCode) {
-        warnings.push(`Region "${er.name}" at ${hex(er.base)}: no size specified; LENGTH = 0 in MEMORY block.`);
+        warnings.push({ key: 'Region "{0}" at {1}: no size specified; LENGTH = 0 in MEMORY block.', args: [er.name, hex(er.base)], line: erLine });
       }
 
       // Extract custom named sections and bare .o refs before push so they can be stored in MemRegion.
@@ -457,15 +483,9 @@ export function scatter2ld(
 
       for (const p of objPlacements) {
         if (attrs === 'xrw' && (p.attr === '+RW' || p.attr === '+ZI')) {
-          warnings.push(
-            `Region "${er.name}" at ${hex(er.base)}: "${p.glob}(${p.attr})" in RAM region — ` +
-            `execute-from-RAM requires AT> and startup copy routine; auto-conversion not supported.`
-          );
+          warnings.push({ key: 'Region "{0}" at {1}: "{2}" in RAM region — execute-from-RAM requires AT> and startup copy routine; auto-conversion not supported.', args: [er.name, hex(er.base), `${p.glob}(${p.attr})`], line: erLine });
         } else {
-          warnings.push(
-            `Region "${er.name}" at ${hex(er.base)}: "${p.glob}(${p.attr})" → pinned to ${ldName} ` +
-            `as [${p.sects.join(' ')}]. Verify section names match actual .c/.s content.`
-          );
+          warnings.push({ key: WARN_OBJ_PINNED, args: [er.name, hex(er.base), `${p.glob}(${p.attr})`, ldName, p.sects.join(' ')], line: erLine });
         }
       }
 
@@ -473,22 +493,26 @@ export function scatter2ld(
       // xrw (RAM execute-from-RAM) still needs AT> + startup copy — emit WARNING instead.
       const bareObjRefs: string[] = [];
       if (!hasCode && !hasData && binarySects.length === 0 && namedSects.length === 0 && objPlacements.length === 0) {
-        const bareObjs = [...er.body.matchAll(/\b\w[\w.]*\.o\b(?!\s*\()/g)].map(m => m[0]);
+        const bareObjs = [...er.body.matchAll(BARE_OBJ_RE)].map(m => m[0]);
         if (bareObjs.length > 0) {
           if (attrs === 'rx') {
             bareObjRefs.push(...bareObjs);
-            warnings.push(
-              `Region "${er.name}" at ${hex(er.base)}: bare object(s) [${bareObjs.join(', ')}] ` +
-              `auto-placed with .rodata/.data sections. Verify section names match actual .c content.`
-            );
+            warnings.push({ key: WARN_BARE_OBJ_FLASH, args: [er.name, hex(er.base), bareObjs.join(', ')], line: erLine });
           } else {
             for (const obj of bareObjs) {
-              warnings.push(
-                `Region "${er.name}" at ${hex(er.base)}: object file "${obj}" in RAM region ` +
-                `cannot be auto-converted — execute-from-RAM requires AT> and startup copy routine.`
-              );
+              warnings.push({ key: 'Region "{0}" at {1}: object file "{2}" in RAM region cannot be auto-converted — execute-from-RAM requires AT> and startup copy routine.', args: [er.name, hex(er.base), obj], line: erLine });
             }
           }
+        }
+      }
+
+      // RAM region with both bare .o and +RW/+ZI: the .o files are execute-from-RAM objects mixed
+      // with normal data placement. The bare .o are silently skipped by the hasData branch above;
+      // detect them here and warn explicitly so the user knows manual AT> + startup copy is required.
+      if (hasData && attrs === 'xrw') {
+        const ramBareObjs = [...er.body.matchAll(BARE_OBJ_RE)].map(m => m[0]);
+        for (const obj of ramBareObjs) {
+          warnings.push({ key: 'Region "{0}" at {1}: object file "{2}" requires execute-from-RAM (AT> FLASH + startup copy routine) — not auto-converted. Add manually to the generated .ld.', args: [er.name, hex(er.base), obj], line: erLine });
         }
       }
 
@@ -513,10 +537,8 @@ export function scatter2ld(
       if (!hasAnyRecognized) {
         const trimmed = er.body.trim().replace(/\s+/g, ' ');
         if (trimmed.length > 0) {
-          warnings.push(
-            `Region "${er.name}" at ${hex(er.base)}: unrecognized content — no SECTIONS entry generated. ` +
-            `Body: "${trimmed.slice(0, 120)}${trimmed.length > 120 ? '…' : ''}"`
-          );
+          const body = `${trimmed.slice(0, 120)}${trimmed.length > 120 ? '…' : ''}`;
+          warnings.push({ key: 'Region "{0}" at {1}: unrecognized content — no SECTIONS entry generated. Body: "{2}"', args: [er.name, hex(er.base), body], line: erLine });
         }
       }
     }
@@ -537,8 +559,8 @@ export function scatter2ld(
   // False for flash-image builder projects (e.g. IAP Maker) that only use named flash sections.
   const hasResetRegion = allRxRegions.some(r => r.hasCode);
 
-  if (!flashRegion) warnings.push('No ROM/FLASH region found in scatter file.');
-  if (!ramRegion)   warnings.push('No RAM region found in scatter file.');
+  if (!flashRegion) warnings.push({ key: 'No ROM/FLASH region found in scatter file.' });
+  if (!ramRegion)   warnings.push({ key: 'No RAM region found in scatter file.' });
 
   // Settings.ini override: 若提供 ramLength，覆蓋 scatter 解析出的 RAM 大小。
   // 目的：部分 Keil scatter 包含外部 SRAM（需 XMC 初始化），GNU startup 無法初始化 XMC，

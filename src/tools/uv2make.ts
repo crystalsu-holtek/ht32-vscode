@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as fs from "fs";
 import * as path from "path";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { scatter2ld } from "./scatter2ld";
+import { scatter2ld, WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED } from "./scatter2ld";
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList } from './utils';
 import { readProjectSettings, writeProjectSettings, ProjectSettings, bgDirToProjectRoot } from "./settingsWebview";
 
@@ -3013,14 +3013,16 @@ export function lookupSramFromSettings(deviceName: string, extPath: string): str
   return undefined;
 }
 
+// Informational warnings (conversion succeeded; user should verify) → output channel only, not Problems.
+const SCATTER_INFORMATIONAL_KEYS = new Set([WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED]);
+
 function convertSctToLd(sctText: string, _templateRoot: string, deviceName?: string, heapSize?: string, stackSize?: string, ramLength?: string, sctFile?: string, warnings?: ConversionWarning[], romOrigin?: string, romLength?: string, templateLd?: string): { ld: string; codeRegionName: string } {
   const result = scatter2ld(sctText, { deviceName, heapSize, stackSize, ramLength, romOrigin, romLength, templateLd });
   for (const w of result.warnings) {
-    logWarn(`scatter2ld: ${w}`);
-    // "Verify section names" = informational (conversion succeeded, user should check) → output channel only.
-    // Everything else (patch failures, LENGTH=0, unrecognized content, can't-convert) → Problems panel.
-    if (!/Verify section names match actual/.test(w)) {
-      warnings?.push({ message: vscode.l10n.t("scatter2ld: {0}", w), file: sctFile ?? '' });
+    const msg = vscode.l10n.t(w.key, ...(w.args ?? []));
+    logWarn(`scatter2ld: ${msg}`);
+    if (!SCATTER_INFORMATIONAL_KEYS.has(w.key)) {
+      warnings?.push({ message: msg, file: sctFile ?? '', line: w.line !== undefined ? w.line - 1 : undefined });
     }
   }
   return { ld: result.ld, codeRegionName: result.codeRegionName };
