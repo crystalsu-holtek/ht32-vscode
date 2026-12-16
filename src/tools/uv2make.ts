@@ -1756,6 +1756,67 @@ function bundledGnuDirFromStartupName(gccName: string, extPath: string): string 
   return m ? path.join(extPath, 'templates', m[1].toLowerCase(), 'GNU_ARM') : undefined;
 }
 
+/**
+ * Patches #define values in a copied ht32_op*.c template using EQU values
+ * extracted from the user's original ht32_op*.s (Keil ARM assembly).
+ *
+ * ht32_op.s:  direct name mapping except OB_CP → OB_CP0 (bit 0) + OB_CP1 (bit 1)
+ * ht32_op2.s: all fields map 1:1 by name
+ */
+function patchHt32OpCFromAsm(cContent: string, sContent: string, cName: string): string {
+  const equMap = new Map<string, string>();
+  for (const m of sContent.matchAll(/^(\w+)\s+EQU\s+(0x[0-9A-Fa-f]+|[0-9]+)\s*(?:$|;)/gm)) {
+    equMap.set(m[1], m[2]);
+  }
+
+  const patchDefine = (src: string, field: string, val: string): string =>
+    src.replace(new RegExp(`(#define\\s+${field}\\s*)\\([^)]*\\)`), `$1(${val})`);
+
+  let result = cContent;
+
+  if (/^ht32_op2\./i.test(cName)) {
+    for (const field of [
+      'FLASH_OPT_PARTIALLOCK',
+      'OB_KEY0', 'OB_KEY1', 'OB_KEY2', 'OB_KEY3',
+      'KPCNT_OPT',
+      'KPCTL_MASSERASE_OPT', 'KPCTL_KPINVALID_OPT', 'KPCTL_MAXMISMATCH_OPT',
+      'OB_KPPP0', 'OB_KPPP1', 'OB_KPPP2', 'OB_KPPP3',
+      'D_OB_KEY0', 'D_OB_KEY1', 'D_OB_KEY2', 'D_OB_KEY3',
+      'FLASH_MPREG0CR_OPT', 'MPREG0CR_ACCESSTYPE_OPT', 'MPREG0CR_MODE_OPT', 'MPREG0_STARTPAGE_OPT', 'MPREG0_ENDPAGE_OPT',
+      'FLASH_MPREG1CR_OPT', 'MPREG1CR_ACCESSTYPE_OPT', 'MPREG1CR_MODE_OPT', 'MPREG1_STARTPAGE_OPT', 'MPREG1_ENDPAGE_OPT',
+      'FLASH_MPREG2CR_OPT', 'MPREG2CR_ACCESSTYPE_OPT', 'MPREG2CR_MODE_OPT', 'MPREG2_STARTPAGE_OPT', 'MPREG2_ENDPAGE_OPT',
+      'FLASH_MPREG3CR_OPT', 'MPREG3CR_ACCESSTYPE_OPT', 'MPREG3CR_MODE_OPT', 'MPREG3_STARTPAGE_OPT', 'MPREG3_ENDPAGE_OPT',
+    ]) {
+      const val = equMap.get(field);
+      if (val !== undefined) result = patchDefine(result, field, val);
+    }
+  } else {
+    for (const field of [
+      'FLASH_OPT',
+      'OB_PP0', 'OB_PP1', 'OB_PP2', 'OB_PP3',
+      'BOOT_OPT', 'BOOTOPTV',
+      'WDT_OPT',
+      'WRITERCK_OPT', 'WRITERCK_CODE', 'WRITERCK_DATA', 'WRITERCK_CODEOP',
+    ]) {
+      const val = equMap.get(field);
+      if (val !== undefined) result = patchDefine(result, field, val);
+    }
+    // OB_CP: if .c uses split OB_CP0/OB_CP1, extract bits; otherwise patch OB_CP directly
+    const obCpStr = equMap.get('OB_CP');
+    if (obCpStr !== undefined) {
+      if (/#define\s+OB_CP0\b/.test(result)) {
+        const cpVal = /^0x/i.test(obCpStr) ? parseInt(obCpStr, 16) : parseInt(obCpStr, 10);
+        result = patchDefine(result, 'OB_CP0', String((cpVal >> 0) & 1));
+        result = patchDefine(result, 'OB_CP1', String((cpVal >> 1) & 1));
+      } else {
+        result = patchDefine(result, 'OB_CP', obCpStr);
+      }
+    }
+  }
+
+  return result;
+}
+
 function handleKeilAsm(
   relPath: string,
   projectRoot: string,
@@ -1844,7 +1905,14 @@ function handleKeilAsm(
     }
     if (!effectiveSrc) throw new Error(`${cName} template not found: ${src}`);
     fs.mkdirSync(gnuRoot, { recursive: true });
-    fs.copyFileSync(effectiveSrc, dst);
+    if (fs.existsSync(keilAbs)) {
+      const patched = patchHt32OpCFromAsm(fs.readFileSync(effectiveSrc, 'utf8'), fs.readFileSync(keilAbs, 'utf8'), cName);
+      fs.writeFileSync(dst, patched, 'utf8');
+      logInfo(`handleKeilAsm: patched ${cName} with settings from ${base}`);
+    } else {
+      fs.copyFileSync(effectiveSrc, dst);
+      logWarn(`handleKeilAsm: ${base} not found — ${cName} uses template defaults`);
+    }
     return path.relative(projectRoot, dst).replace(/\\/g, '/');
   }
 

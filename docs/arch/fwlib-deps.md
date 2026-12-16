@@ -7,7 +7,7 @@
 | 檔案 | uVision | HT32-IDE |
 |---|---|---|
 | **startup .s** | FWLib `project_template/IP/Example/GNU_ARM/startup_xxx_gcc_NN.s`（`handleKeilAsm` Rule 1），同步 Keil Stack/Heap 大小並 patch `"aw",%nobits`；**FWLib 缺失時 fallback 到 bundled `templates/{familyTag}/GNU_ARM/`** | `.project` source 已是 GCC .s，copy 到 `GNU_ARM/` 並 patch `"aw",%nobits`（`patchStartupFiles`）|
-| **ht32_op.c / ht32_op2.c** | FWLib `project_template/IP/Example/GNU_ARM/ht32_op*.c`（`handleKeilAsm` Rule 2，正則 `/^ht32_op.*\.s$/i`，同名 `.c` 取代）；**FWLib 缺失時 fallback 到 bundled `templates/{familyTag}/GNU_ARM/ht32_op*.c`** | — （專案本身已含）|
+| **ht32_op.c / ht32_op2.c** | `handleKeilAsm` Rule 2，正則 `/^ht32_op.*\.s$/i`；以 `patchHt32OpCFromAsm` 從使用者 `.s` 的 EQU 值 patch FWLib/bundled template `.c`（`ht32_op.s`：`FLASH_OPT`/`OB_PP0~3`/`OB_CP`→`OB_CP0`+`OB_CP1`/`BOOT_OPT`/`BOOTOPTV`/`WDT_OPT`/`WRITERCK_*`；`ht32_op2.s`：所有欄位 1:1）；`.s` 不存在時 fallback 為 template 預設值並發出 logWarn；**FWLib 缺失時 fallback 到 bundled `templates/{familyTag}/GNU_ARM/ht32_op*.c`** | — （專案本身已含）|
 | **linker script** | `.uvprojx` scatter 檔經 `scatter2ld.ts` 轉換；找不到時從 FWLib `project_template/IP/Example/GNU_ARM/linker.ld` 取得；**FWLib 缺失時 fallback 到 bundled `templates/{familyTag}/GNU_ARM/linker.ld`** | `.cproject` 指定的 scriptfile；找不到時從 FWLib `project_template/IP/Example/GNU_ARM/linker.ld` 取得；**FWLib 缺失時 fallback 到 bundled `templates/{familyTag}/GNU_ARM/linker.ld`** |
 | **syscalls.c** | `library/<series>_Driver/src/syscalls.c` 找不到時 copy bundled `templates/GNU_ARM/syscalls.c`；**純組語專案跳過** | — （專案本身已含）|
 | **ht32_stack_analysis.c** | copy bundled `templates/GNU_ARM/ht32_stack_analysis.c` → `GNU_ARM/`；**純組語專案跳過** | copy bundled `templates/GNU_ARM/ht32_stack_analysis.c` → `GNU_ARM/`；**純組語專案跳過** |

@@ -51,6 +51,11 @@ v0.3.6  (from v0.3.5)
   `C_Cpp.intelliSenseEngine`、`clangd.enabled`，確保 cortex-debug 等不讀 resource-scope 的擴充套件正確套用設定
 
 修正
+- Convert uVision — ht32_op*.s 設定值移植（`patchHt32OpCFromAsm`）：
+  Rule 2 不再直接 copy template .c，改為讀取使用者 .s 的 EQU 值並 patch 對應 #define；
+  ht32_op.s 欄位：FLASH_OPT / OB_PP0~3 / OB_CP（→ OB_CP0+OB_CP1 bit 拆分）/ BOOT_OPT /
+  BOOTOPTV / WDT_OPT / WRITERCK_*；ht32_op2.s 欄位全部 1:1 對應；
+  .s 不存在時 fallback 為 template 預設值並發出 logWarn
 - keil2gnu EQU handler：在 val 中補上 `\b__Vectors\b` rename（→ `__interrupt_vector_cortex_m`）
   根因：IAP startup 含 `__Vectors_Size EQU __Vectors_End - __Vectors`，Rule 7 轉為
   `.equ __Vectors_Size, __Vectors_End - __Vectors`，`__Vectors` 未改名 → 組譯器未定義符號錯誤；
