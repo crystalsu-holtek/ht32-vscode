@@ -27,6 +27,8 @@ function readBatRevision(content: string): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+const ADD_CODE_MARKER = 'REM ADD_YOUR_CODE_HERE';
+
 /** Keys that may carry user-configured values across a bat update. */
 const USER_SYNC_KEYS = [
   'APSEQ', 'APSAVE_ENDADDR', 'BIN_OFFSET', 'CMP_RESULT',
@@ -50,6 +52,31 @@ function syncBatUserKeys(oldContent: string, newContent: string): string {
     );
   }
   return result;
+}
+
+/**
+ * If the old bat has custom code after REM ADD_YOUR_CODE_HERE and the new
+ * bat's section is empty, carry the old block into the new bat unchanged.
+ * A REM notice is prepended to alert the user to verify paths.
+ */
+function migrateAddYourCodeBlock(oldContent: string, newContent: string): string {
+  const oldIdx = oldContent.indexOf(ADD_CODE_MARKER);
+  const newIdx = newContent.indexOf(ADD_CODE_MARKER);
+  if (oldIdx === -1 || newIdx === -1) return newContent;
+
+  const afterOld = oldContent.slice(oldIdx + ADD_CODE_MARKER.length);
+  const afterNew = newContent.slice(newIdx + ADD_CODE_MARKER.length);
+
+  if (!afterOld.trim()) return newContent;  // nothing to migrate
+  if (afterNew.trim())  return newContent;  // new bat already has content
+
+  const eol    = newContent.includes('\r\n') ? '\r\n' : '\n';
+  const prefix = newContent.slice(0, newIdx + ADD_CODE_MARKER.length);
+  return (
+    prefix + eol +
+    'REM [Migrated from previous version - please verify paths]' + eol +
+    afterOld.trim() + eol
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -367,7 +394,9 @@ function syncOneBat(
   const backupPath = batAbs + '.bak';
   if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existingContent);
 
-  fs.writeFileSync(batAbs, syncBatUserKeys(existingContent, bundledContent));
+  let synced = syncBatUserKeys(existingContent, bundledContent);
+  synced = migrateAddYourCodeBlock(existingContent, synced);
+  fs.writeFileSync(batAbs, synced);
   return {
     action:  'updated',
     batPath: batAbs,
@@ -411,27 +440,41 @@ function syncTPMakerDir(batDir: string, afterbuildDir: string): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Patch srec_make.bat at batAbs in-place (Case 1 — direct call, no afterbuild_ap.bat).
- * Creates a .bak backup on first patch; skips silently if content is unchanged.
- * Returns undefined when no changes were made (already patched or file missing).
+ * Case 1 — direct call to srec_make.bat (no afterbuild_ap.bat intermediate).
+ *
+ * Creates srec_make_vscode.bat (patched for VSCode paths) alongside srec_make.bat.
+ * srec_make.bat is left untouched so Keil continues to work.
+ *
+ * Returns undefined when srec_make.bat is missing.
  */
-function patchSrecMakeBatOnDisk(
-  batAbs:      string,
+function createSrecMakeVscodeBat(
+  srcBatAbs:   string,
   targetName:  string,
   deviceName?: string,
 ): AfterBuildSyncResult | undefined {
-  if (!fs.existsSync(batAbs)) return undefined;
-  const existing = fs.readFileSync(batAbs, 'utf8');
-  const patched  = patchSrecMakeBat(existing, targetName, deviceName);
-  if (patched === existing) return undefined;
-  const backupPath = batAbs + '.bak';
-  // Keep the very first backup (pre-patch original); do NOT overwrite on subsequent converts.
-  if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existing);
-  fs.writeFileSync(batAbs, patched);
+  if (!fs.existsSync(srcBatAbs)) return undefined;
+  const srcContent   = fs.readFileSync(srcBatAbs, 'utf8');
+  const patched      = patchSrecMakeBat(srcContent, targetName, deviceName);
+  const vscodeBatAbs = path.join(path.dirname(srcBatAbs), 'srec_make_vscode.bat');
+
+  let action: 'copied' | 'updated' | 'skipped';
+  if (!fs.existsSync(vscodeBatAbs)) {
+    action = 'copied';
+  } else {
+    const prev = fs.readFileSync(vscodeBatAbs, 'utf8');
+    action = prev === patched ? 'skipped' : 'updated';
+  }
+
+  if (action !== 'skipped') {
+    fs.writeFileSync(vscodeBatAbs, patched);
+  }
+
   return {
-    action:  'updated',
-    batPath: batAbs,
-    message: `afterbuildSync: patched srec_make.bat (${path.basename(backupPath)} backed up)`,
+    action,
+    batPath: vscodeBatAbs,
+    message: action !== 'skipped'
+      ? `afterbuildSync: ${action} srec_make_vscode.bat from srec_make.bat → ${vscodeBatAbs}`
+      : '',
   };
 }
 
@@ -473,9 +516,10 @@ export function syncAfterBuildBats(
     results.push(primary);
     handled.add(batAbs.toLowerCase());
   } else {
-    // Case 1: direct call to srec_make.bat — patch it in-place.
+    // Case 1: direct call to srec_make.bat — create srec_make_vscode.bat for VSCode.
+    // srec_make.bat is left untouched so Keil continues to work.
     if (path.basename(batAbs).toLowerCase() === 'srec_make.bat' && targetName) {
-      const r = patchSrecMakeBatOnDisk(batAbs, targetName, deviceName);
+      const r = createSrecMakeVscodeBat(batAbs, targetName, deviceName);
       if (r) results.push(r);
     }
     return results;  // primary bat is not a bundled file — no sibling scan

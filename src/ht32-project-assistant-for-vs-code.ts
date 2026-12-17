@@ -4832,8 +4832,8 @@ function runAfterBuildSync(wsRoot: string): ConversionWarning[] {
         if (seen.has(r.batPath.toLowerCase())) continue;
         seen.add(r.batPath.toLowerCase());
         if (r.message) logInfo(r.message);
-        if (r.action === 'updated') updatedNames.push(path.basename(r.batPath));
         if (r.action === 'updated') {
+          updatedNames.push(path.basename(r.batPath));
           batWarnings.push({
             message: vscode.l10n.t("'{0}' has been migrated for the VS Code project — please verify that the migrated behavior is correct.", path.basename(r.batPath)),
             file: r.batPath,

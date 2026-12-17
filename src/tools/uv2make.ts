@@ -6,6 +6,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { scatter2ld, WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED } from "./scatter2ld";
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList } from './utils';
 import { readProjectSettings, writeProjectSettings, ProjectSettings, bgDirToProjectRoot } from "./settingsWebview";
+import { patchSrecMakeBat } from './afterbuildSync';
 
 /* ──────────────────────────────────────
  * 共用 OutputChannel / Log
@@ -380,12 +381,23 @@ function translateKeilPostBuildCmd(
   // Skip bare system commands (no directory component) — e.g. "cmd.exe /C someOtherCmd ..."
   if (!rawPath.includes('/') && !rawPath.includes('\\')) return '';
   const absPath   = path.resolve(projDir, rawPath.replace(/\//g, path.sep));
+  // Also copies the bat to wsRoot as a side effect (needed by Case 1 below).
   const pathToken = relocateAndTokeniseBat(absPath, wsRoot, projDir, warnings);
 
-  // Case 1: direct call to srec_make.bat — no extra args; the bat handles paths
-  // internally after patchSrecMakeBat() has rewritten its variables.
+  // Case 1: direct call to srec_make.bat.
+  // Copy srec_make.bat to wsRoot unchanged (Keil still works), then create
+  // srec_make_vscode.bat (path-patched for VSCode) alongside it.
+  // postBuildCmd references srec_make_vscode.bat from the start.
   if (path.basename(rawPath).toLowerCase() === 'srec_make.bat') {
-    return pathToken;
+    const destBat   = path.join(wsRoot, path.basename(absPath));
+    const vscodeBat = path.join(path.dirname(destBat), 'srec_make_vscode.bat');
+    try {
+      const batContent = fs.readFileSync(destBat, 'utf8');
+      fs.writeFileSync(vscodeBat, patchSrecMakeBat(batContent, targetName, deviceName));
+    } catch (e) {
+      warnings?.push({ message: vscode.l10n.t("Could not create srec_make_vscode.bat ({0}); post-build command may fail. Run 'Open Project' to retry.", (e as NodeJS.ErrnoException).message ?? String(e)) });
+    }
+    return relocateAndTokeniseBat(vscodeBat, wsRoot);
   }
 
   // Extract IC_NAME: 4th token of original command (after bat, mode, @L)

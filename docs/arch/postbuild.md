@@ -166,9 +166,14 @@ Convert 時，若 bat 路徑位於**來源專案目錄**（uV：`MDK_ARMv5/`；H
 | 情況 | 動作 |
 |------|------|
 | bat 不存在 | 從 `afterbuild/` bundle 複製 |
-| bat 存在且 `$Rev::` ≤ `MAX_REPLACEABLE_REV` | backup → 以 bundle 取代，migrate 使用者自訂區段 |
+| bat 存在且 `$Rev::` ≤ `MAX_REPLACEABLE_REV` | backup → 以 bundle 取代，migrate 使用者自訂區段（見下） |
 | bat 存在且 `$Rev::` > `MAX_REPLACEABLE_REV` | 跳過（使用者已升版） |
 | bat 名稱不在 bundle 清單 | 跳過 |
+
+**使用者自訂區段遷移**（bat 被 bundle 取代時）：
+
+- `USER_SYNC_KEYS`（`syncBatUserKeys()`）：`APSEQ`、`BIN_OFFSET` 等固定 key 的 `SET` 值從舊 bat 帶入新 bat
+- `REM ADD_YOUR_CODE_HERE` 區塊（`migrateAddYourCodeBlock()`）：bundle 新版該區塊為空、舊 bat 有自訂 code 時，原樣複製至新 bat，並在開頭插入 `REM [Migrated from previous version - please verify paths]` 提示；不做路徑自動修正
 
 **Sibling bat 掃描**：primary bat 目錄下若有其他屬於 bundle 的 bat（`DFUmaker_combo.bat`、`srec_make_combo.bat`），  
 依相同規則一併處理（這些 bat 通常由 afterbuild 間接呼叫，不直接出現在 `postBuildCmd`）。
@@ -189,12 +194,14 @@ Convert 時，若 bat 路徑位於**來源專案目錄**（uV：`MDK_ARMv5/`；H
 
 **偵測條件**：`postBuildCmd` 第一個 token 為 `srec_make.bat`
 
-**動作**：
-1. `postBuildCmd` 翻譯（convert 時）：只保留 bat 路徑，不傳 args（`srec_make.bat` 以 `%~dp0` 定位工具，IC_NAME 由 `patchSrecMakeBat()` 寫入 bat 本體）
-2. 備份：`srec_make.bat` → `srec_make.bat.bak`（`runAfterBuildSync` 時執行）
-3. Patch in-place（`patchSrecMakeBatOnDisk()` → `patchSrecMakeBat()`，見下方規則）
+**動作**（convert 時，`translateKeilPostBuildCmd()`）：
+1. `srec_make.bat` copy 到 `HT32_VSCode/`，原檔**不修改**（Keil 繼續可用）
+2. `patchSrecMakeBat()` 套用路徑規則後寫成 `srec_make_vscode.bat`（VSCode 專用）
+3. `postBuildCmd` 直接指向 `srec_make_vscode.bat`，不傳 args（bat 以 `%~dp0` 定位工具，IC_NAME 由 patch 寫入 bat 本體）
 
-**通知**：patch 完成後以 `showWarningMessage` 提示使用者對照 `.bak` 確認替換結果。
+**`runAfterBuildSync` 時**（`createSrecMakeVscodeBat()`）：
+- `postBuildCmd` 為 `srec_make.bat`（舊版）：重新建立 `srec_make_vscode.bat`；`srec_make.bat` 不動
+- `postBuildCmd` 已為 `srec_make_vscode.bat`：不觸發（無動作）
 
 #### `patchSrecMakeBat()` 規則
 
@@ -401,9 +408,10 @@ Post-Build task 的 `cwd` 固定為 `${workspaceFolder}`（= `HT32_VSCode/`）�
 | `resolveHt32IdePostBuildPath()` | `ht32ide2make.ts` | 絕對 bat 路徑 → wsRoot-relative（含 relocate） |
 | `wrapPostBuildCmd()` | `ht32-project-assistant-for-vs-code.ts` | .bat 自動加 `cmd /c` |
 | `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync；傳 `targetName` / `deviceName` |
-| `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `patchSrecMakeBatOnDisk` |
-| `patchSrecMakeBatOnDisk(batAbs, targetName, deviceName?)` | `afterbuildSync.ts` | 讀 bat → 備份 → patch → 寫回 |
+| `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `createSrecMakeVscodeBat` |
+| `createSrecMakeVscodeBat(srcBatAbs, targetName, deviceName?)` | `afterbuildSync.ts` | 讀 `srec_make.bat` → patch → 寫成 `srec_make_vscode.bat`；原檔不動 |
 | `patchSrecMakeBat(content, targetName, deviceName?)` | `afterbuildSync.ts` | 純函式，對 bat 內容套用 8 Groups 規則 |
+| `migrateAddYourCodeBlock(oldContent, newContent)` | `afterbuildSync.ts` | 舊 bat ADD_YOUR_CODE_HERE 區塊 → 新 bat（新 bat 該區塊為空時才搬） |
 
 ---
 

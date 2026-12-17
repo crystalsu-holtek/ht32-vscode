@@ -80,6 +80,12 @@ ELF 若含 `.extflash` section，GDB `load` 會把整段資料（可能 2MB+）�
 改用 `pyocd flash` 作為 preLaunchTask，直接讀 ELF，只燒有 FlashRegion 的區段，
 `.extflash` 若無 loader 靜默跳過，無任何 `16+download` 訊息。
 
+**為何需要 `pyocd_user.py`：**
+
+- **EXT flash 動態支援**：pyocd 內建不支援動態 FlashRegion 註冊；SPIM loader 必須在連線前從 DFP pack 解壓 FLM 並以 `FlashRegion` 掛入，只能靠 `will_connect` hook 實現。
+- **MCU 掉電偵測**：pyocd freerun 時不主動輪詢 SWD，MCU 掉電後 session 不自動終止。唯一可靠的方式是在 pyocd 內部掛 log handler，把 SWD transfer 失敗訊息寫出給 extension 監聽。
+- **FlashEraser IPSR=3 workaround**：特定 HT32 MCU（已知 HT32F72388）erase 後 option bytes 清除觸發 SYSRESETREQ → HardFault LOCKUP，pyocd 誤判為失敗。此行為是 MCU 硬體特性，只能在 pyocd 內部 monkey-patch `FlashEraser._chip_erase` 繞過，無法從外部修正。
+
 **`pyocd_user.py` 重新產生時機：**
 
 `generateTasksAndLaunchAndMakefile()` 被呼叫時（包含 Convert、Open Project、Generate Build & Debug Config、Create Project），
