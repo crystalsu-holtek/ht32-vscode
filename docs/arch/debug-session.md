@@ -91,8 +91,24 @@ ELF 若含 `.extflash` section，GDB `load` 會把整段資料（可能 2MB+）�
   - **注意**：`pyocd.yaml` 的 `erase` 設定實測無效（官方文件 `chip_erase: chip` 亦同），原因不明。
   - erase_chip 時改由 Download task CLI 直接傳 `--erase=chip`，這是唯一有效的方式。
 - `pyocd_user.py`（extension 自動產生）：
-  - `will_connect`：設定 RAM work area；有 loader → 解壓 FLM 並以 `FlashRegion` 動態註冊；無 loader → 移除 EXT flash region
-  - `did_connect`：`print` 所有 flash region 對應的 Flash Loader 名稱（stdout，不受 log level 控制）
+  - `will_connect`：設定 RAM work area；有 loader → 解壓 FLM 並以 `FlashRegion` 動態註冊；無 loader → 移除 EXT flash region；並套用 FlashEraser monkey-patch（見下方說明）
+  - `did_connect`：設定 SWD 斷線偵測 log handler，將 "no ack / transfer fault / transfer error / probe error" 等警告寫入 `ht32_pyocd_cb096097.log`，供 extension 偵測 MCU 斷電
+
+**FlashEraser monkey-patch（`will_connect` 末段）：**
+
+部分 HT32 MCU（已知：HT32F72388）在 FMC mass erase 完成後，option bytes 被清除，安全子系統重新載入設定時發出 SYSRESETREQ，CPU 重開機進入已抹除的 Flash（全 0xFF）→ HardFault → LOCKUP（IPSR=3）。erase 本身**已成功**，但 pyocd 偵測到 IPSR=3 後會報告失敗。
+
+因應做法：在 `will_connect` 中以 monkey-patch 替換 `FlashEraser._chip_erase`，catch IPSR=3 例外後呼叫 `reset_and_halt()` 讓 MCU 回到乾淨狀態，再靜默返回（不 re-raise）。其他 IPSR 值代表真實錯誤，仍正常 raise。
+
+```python
+# 只攔 IPSR=3（HardFault/LOCKUP），其他 IPSR 值代表真實錯誤
+if "IPSR=3" in str(e):
+    self._session.target.reset_and_halt()
+else:
+    raise
+```
+
+patch 在 `will_connect` 時注入（pyocd 每次連線都是新 process，不會跨連線累積）。
 
 **`WORK_AREA_SIZE` 計算邏輯（`pyocd_user.py` 的 `will_connect`）：**
 

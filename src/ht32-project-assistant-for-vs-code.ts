@@ -247,7 +247,12 @@ class DownloadPseudoterminal implements vscode.Pseudoterminal {
       const cancelled = this._cancelled;
       const failed    = cancelled || (code !== 0 && code !== null);
       const color = failed ? '\x1b[31m' : '\x1b[32m';
-      const label = cancelled ? vscode.l10n.t('Download cancelled') : failed ? vscode.l10n.t('Download failed') : vscode.l10n.t('Download complete');
+      const isErase = this.args[0] === 'erase';
+      const label = cancelled
+          ? (isErase ? vscode.l10n.t('Erase cancelled')  : vscode.l10n.t('Download cancelled'))
+          : failed
+          ? (isErase ? vscode.l10n.t('Erase failed')     : vscode.l10n.t('Download failed'))
+          : (isErase ? vscode.l10n.t('Erase complete')   : vscode.l10n.t('Download complete'));
       this.writeEmitter.fire(`${color}${label}\x1b[0m\r\n`);
       this.closeEmitter.fire(code ?? (cancelled ? 1 : 0));
     };
@@ -1877,12 +1882,17 @@ function setContextHasProject(val: boolean) {
 }
 
 async function runTask(label: string): Promise<vscode.TaskExecution | undefined> {
-  const tasks = await vscode.tasks.fetchTasks();
+  const tasks = await fetchTasksCached();
   const t = tasks.find(t => t.name === label || (t as any).detail === label || (t as any).definition?.label === label);
   if (!t) {
     vscode.window.showErrorMessage(vscode.l10n.t('Task "{0}" not found. Generate tasks.json first.', label));
     return undefined;
   }
+  // Skip if already running: re-executing a task with panel:"dedicated" triggers VS Code's
+  // "task is already running" QuickPick, which appears as a confusing single-item picker.
+  if (vscode.tasks.taskExecutions.some(e =>
+    e.task.name === label || (e.task as any).definition?.label === label
+  )) return undefined;
   return vscode.tasks.executeTask(t);
 }
 
@@ -1908,6 +1918,9 @@ async function startBuildTask(label: string) {
     vscode.window.showErrorMessage(vscode.l10n.t('Task "{0}" not found. Generate tasks.json first.', label));
     return;
   }
+  if (vscode.tasks.taskExecutions.some(e =>
+    e.task.name === label || (e.task as any).definition?.label === label
+  )) return;
   await vscode.tasks.executeTask(t);
 }
 
@@ -2268,8 +2281,14 @@ async function smartRunTask(kind: 'build' | 'clean' | 'download' | 'erase') {
 
   if (bgDirs.length === 1) {
     if (kind === 'download' || kind === 'erase') {
+      const tLabel = taskLabel(bgDirs[0]);
+      if (vscode.tasks.taskExecutions.some(e =>
+        e.task.name === tLabel || (e.task as any).definition?.label === tLabel
+      )) return;
       const r = await ensureAdapterReady(path.join(bgParent(root), bgDirs[0]), root);
       if (r === false) return;
+      await runTask(tLabel);
+      return;
     }
     if (kind === 'build') { await startBuildTask(taskLabel(bgDirs[0])); }
     else                  { await runTask(taskLabel(bgDirs[0])); }
@@ -4439,21 +4458,15 @@ function generatePyocdFiles(
     `WORK_AREA_START = ${ramStartHex}  # ${startSource}`,
     '',
     '_flm_cache = {}',
-    '_flm_name_cache = {}  # temp path -> original FLM basename',
     '',
     'def _add_ext_region(target, pack_path, flm_in_pack, start, size):',
     '    key = (pack_path, flm_in_pack)',
     '    if key not in _flm_cache or not os.path.exists(_flm_cache[key]):',
-    '        print("[pyocd_user] Extracting FLM:", flm_in_pack)',
     '        with zipfile.ZipFile(pack_path, "r") as zf:',
     '            data = zf.read(flm_in_pack)',
     '        fd, tmp = tempfile.mkstemp(suffix=".FLM", prefix="ht32_ext_")',
     '        os.write(fd, data); os.close(fd)',
     '        _flm_cache[key] = tmp',
-    '        _flm_name_cache[tmp] = os.path.basename(flm_in_pack)',
-    '        print("[pyocd_user] FLM extracted to:", tmp)',
-    '    else:',
-    '        print("[pyocd_user] FLM (cached):", _flm_cache[key])',
     '    flm_path = _flm_cache[key]',
     '    for r in list(target.memory_map.regions):',
     '        if r.start == start:',
@@ -4461,7 +4474,6 @@ function generatePyocdFiles(
     '    region = FlashRegion(name="EXT_SPIM", start=start, length=size,',
     '                         blocksize=0x1000, flm=flm_path)',
     '    target.memory_map.add_region(region)',
-    '    print(f"[pyocd_user] EXT region added @ 0x{start:08X} len=0x{size:X}  FLM: {os.path.basename(flm_path)}")',
     '',
     '',
     'def did_connect(board):',
@@ -4478,22 +4490,6 @@ function generatePyocdFiles(
     '        logging.getLogger("pyocd").addHandler(_h)',
     '    except Exception:',
     '        pass',
-    '    try:',
-    '        for r in board.target.memory_map.regions:',
-    '            if r.type.name == "FLASH":',
-    '                flm = getattr(r, "flm", None) or getattr(r, "_flm", None)',
-    '                if flm is None:',
-    '                    algo = "(DFP pack built-in)"',
-    '                elif isinstance(flm, (str, bytes, os.PathLike)):',
-    '                    algo = _flm_name_cache.get(str(flm), os.path.basename(flm))',
-    '                else:',
-    '                    algo = getattr(flm, "description", None) or getattr(flm, "source_path", None)',
-    '                    if algo and not isinstance(algo, str): algo = str(algo)',
-    '                    if algo: algo = os.path.basename(algo)',
-    '                    if not algo: algo = "(DFP pack built-in)"',
-    '                print(f"[pyocd_user] Flash Loader: {r.name:<20} @ 0x{r.start:08X}-0x{r.end:08X}  {algo}")',
-    '    except Exception as e:',
-    '        LOG.warning("[pyocd_user] did_connect algo dump failed: %s", e)',
     '',
     '',
     'def will_connect(board):',
@@ -4504,12 +4500,34 @@ function generatePyocdFiles(
     '                target.memory_map.remove_region(r)',
     '                break',
     '        target.memory_map.add_region(RamRegion(name="RAM_WORK", start=WORK_AREA_START, length=WORK_AREA_SIZE))',
-    `        print(f"[pyocd_user] RAM work area: start=0x{WORK_AREA_START:08X} size=0x{WORK_AREA_SIZE:X}")`,
     ...entries,
     '    except Exception as e:',
-    '        print("[pyocd_user] will_connect failed:", e)',
     '        LOG.error("[pyocd_user] will_connect failed: %s", e)',
     '        raise',
+    '',
+    '    # Some HT32 MCUs trigger a system reset after FMC mass erase (option bytes cleared ->',
+    '    # security subsystem issues SYSRESETREQ). CPU reboots into erased flash (0xFF) ->',
+    '    # HardFault -> LOCKUP. pyocd sees IPSR=3 and reports failure, but the erase succeeded.',
+    '    # Catch only IPSR=3 and issue reset_and_halt() to leave MCU in a clean state.',
+    '    try:',
+    '        from pyocd.flash import eraser as _eraser_mod',
+    '        _orig_chip_erase = _eraser_mod.FlashEraser._chip_erase',
+    '',
+    '        def _chip_erase_ht32(self, *args, **kwargs):',
+    '            try:',
+    '                _orig_chip_erase(self, *args, **kwargs)',
+    '            except Exception as e:',
+    '                if "IPSR=3" in str(e):',
+    '                    try:',
+    '                        self._session.target.reset_and_halt()',
+    '                    except Exception:',
+    '                        pass',
+    '                else:',
+    '                    raise',
+    '',
+    '        _eraser_mod.FlashEraser._chip_erase = _chip_erase_ht32',
+    '    except Exception as e:',
+    '        LOG.warning("[pyocd_user] Failed to patch FlashEraser: %s", e)',
     '',
   ];
   fs.writeFileSync(path.join(outDir, 'pyocd_user.py'), pyLines.join('\n'), 'utf8');
