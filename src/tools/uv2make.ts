@@ -3124,15 +3124,13 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
       logInfo(`Copied linker script (already GCC format): ${scatterAbs}`);
       return scatterLdName;
     }
+    let sctText: string | undefined;
+    let sctTemplateLd: string | undefined;
     try {
-      const sctText = fs.readFileSync(scatterAbs, "utf8");
-      const is49xGccTemplate = !!templateRoot && /device_support[/\\]startup[/\\]gcc/i.test(templateRoot);
-      const scatter49xHeap  = is49xGccTemplate ? heapSize  : undefined;
-      const scatter49xStack = is49xGccTemplate ? stackSize : undefined;
+      sctText = fs.readFileSync(scatterAbs, 'utf8');
 
       // Find template linker.ld to use as base (template-based scatter conversion).
       // Same search logic as the non-scatter path below.
-      let sctTemplateLd: string | undefined;
       if (templateRoot) {
         const linkerDir49x = path.join(templateRoot, 'linker');
         if (fs.existsSync(linkerDir49x)) {
@@ -3156,12 +3154,23 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
           }
         }
       }
+    } catch (e: any) {
+      warnings?.push({ message: vscode.l10n.t('Scatter file not converted: could not read scatter file ({0})', e?.message ?? ''), file: scatterAbs });
+    }
+    const is49xGccTemplate = !!templateRoot && /device_support[/\\]startup[/\\]gcc/i.test(templateRoot);
+    const scatter49xHeap  = is49xGccTemplate ? heapSize  : undefined;
+    const scatter49xStack = is49xGccTemplate ? stackSize : undefined;
 
-      const sctResult = convertSctToLd(sctText, '', info.projectName ?? undefined, scatter49xHeap, scatter49xStack, ramLength, scatterAbs, warnings, info.romOrigin, info.romLength, sctTemplateLd);
-      let ldText = sctResult.ld;
+    if (!sctText) {
+      // Warning already pushed above.
+    } else if (!sctTemplateLd) {
+      warnings?.push({ message: vscode.l10n.t('Scatter file not converted: no linker.ld template found in FWLib GNU_ARM directory'), file: scatterAbs ?? '' });
+      // Fall through to plain FWLib linker.ld path below.
+    } else {
+      try {
+        const sctResult = convertSctToLd(sctText, '', info.projectName ?? undefined, scatter49xHeap, scatter49xStack, ramLength, scatterAbs, warnings, info.romOrigin, info.romLength, sctTemplateLd);
+        let ldText = sctResult.ld;
 
-      if (sctTemplateLd) {
-        // Template-based path: apply same post-patches as non-scatter template path.
         if (is49xGccTemplate) {
           ldText = ldText.replace(
             /(_estack\s*=\s*)0x[\da-fA-F]+\s*;([^\n]*)/,
@@ -3179,24 +3188,14 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
         }
         if (stackSafeLength) ldText = patchLdStackTop(ldText, stackSafeLength);
         ldText = patchLdStackSections(ldText);
-      } else {
-        // Old fallback path (no template found): patch LENGTH=0 and stackSafeLength only.
-        if (info.romLength && sctResult.codeRegionName) {
-          const regionPat = sctResult.codeRegionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          ldText = ldText.replace(
-            new RegExp(`(${regionPat}\\s*\\([^)]*\\)\\s*:\\s*ORIGIN\\s*=\\s*[^,]+,\\s*LENGTH\\s*=\\s*)0x00000000\\b`),
-            `$1${info.romLength}`
-          );
-        }
-        if (stackSafeLength) ldText = patchLdStackTop(ldText, stackSafeLength);
-      }
 
-      fs.writeFileSync(outLd, ldText);
-      logInfo(`Generated ${scatterLdName} from scatter: ${scatterAbs}`);
-      return scatterLdName;
-    } catch (e: any) {
-      logWarn(`convertSctToLd failed (${e?.message}), fallback to FWLib linker.ld`);
-      warnings?.push({ message: vscode.l10n.t("Linker script conversion failed ({0}); falling back to FWLib linker.ld", e?.message ?? '') });
+        fs.writeFileSync(outLd, ldText);
+        logInfo(`Generated ${scatterLdName} from scatter: ${scatterAbs}`);
+        return scatterLdName;
+      } catch (e: any) {
+        logWarn(`convertSctToLd failed (${e?.message}), fallback to FWLib linker.ld`);
+        warnings?.push({ message: vscode.l10n.t("Linker script conversion failed ({0}); falling back to FWLib linker.ld", e?.message ?? '') });
+      }
     }
   }
 

@@ -5,11 +5,11 @@
 | 模式 | 觸發條件 | 輸出方式 |
 |------|----------|----------|
 | **Template-based**（主路徑） | `opts.templateLd` 已提供 | 以 FWLib linker.ld 為基底，patch MEMORY + 插入 extra sections |
-| **Full-generation**（fallback） | 未提供 `opts.templateLd` | 完整由 scatter 內容生成 SECTIONS（向下相容） |
+| **Full-generation**（測試/單元測試用） | 未提供 `opts.templateLd` | 完整由 scatter 內容生成 SECTIONS |
 
-Template-based 是 Convert uVision 路徑的主要輸出方式。caller（`generateLinkerScript` in `uv2make.ts`）先找到 FWLib template linker.ld，傳入 `opts.templateLd`；`patchLdStackSections()` 由 caller 在 scatter2ld 返回後呼叫。
+Template-based 是 Convert uVision 路徑的唯一輸出方式。caller（`generateLinkerScript` in `uv2make.ts`）先找到 FWLib template linker.ld，傳入 `opts.templateLd`；`patchLdStackSections()` 由 caller 在 scatter2ld 返回後呼叫。
 
-Full-generation 保留作為後備，當找不到 template 時啟用。
+找不到 template（FWLib GNU_ARM 目錄不存在）→ push error warning，不進入 scatter2ld，fall through 到直接複製 FWLib linker.ld 的路徑。
 
 ---
 
@@ -84,6 +84,10 @@ parseExecRegions()     ← 解析 Load Region 內的 Execution Region
 | 無 size 的 code region（IAP/AP 架構） | `AP 0x00002800 { *.o (RESET) }` | length = romEnd − origin（romOrigin/romLength 必須由 caller 提供） |
 | **裸 .o 固定位址放置** | `flash_parameters.o`（獨佔 exec region，無括號） | MEMORY 保留 region；**發 WARNING**；自動生成 `KEEP(*flash_parameters.o(.rodata .rodata* .data .data*))` 供驗證 |
 | Pinned-object（`name.o(+XO)`） | `calculate.o(+XO)` | `extractObjAttrPlacements` → `objPlacements`；生成 `KEEP` section；**發 WARNING** 請驗證 section 名稱 |
+| **RAM execute（整個 .o）** | `ram_fun.o` + `.ANY (+RW +ZI)` 同一 xrw region | `ramExecObjs`；`.text`/`.rodata` 加 `EXCLUDE_FILE`；obj 插入 `.data` section；借用 startup copy loop 搬至 RAM；自動轉換，不發 warning |
+| RAM execute（function 層級，ARM5） | `*.o (i.FLASH_ErasePage)` 在 xrw region | **發 WARNING**；無法自動轉換，需在原始碼加 `__attribute__((section(".data")))` |
+| RAM execute（function 層級，ARM6） | `*.o (.text.FLASH_ErasePage)` 在 xrw region | **發 WARNING**；同上 |
+| RAM execute（獨立 exec region） | 專用 xrw region 無 `+RW/+ZI` | **發 WARNING**；不轉換；建議改用混合式 region |
 | `InRoot$$Sections` | `*(InRoot$$Sections)` | `isStandardRegion` → `InRoot` |
 | SPIM XIP | exec region base `0x08400000–0x0FFFFFFF` | `classifyAddr` → attrs=rx；extra MEMORY region |
 | 外部 SRAM | exec region base `0x60000000–0x6FFFFFFF` | `classifyAddr` → attrs=xrw；extra MEMORY region |
@@ -200,6 +204,8 @@ scatter2ld 的所有 warnings 都透過 Problems panel 顯示，不靜默：
 - Template patch 失敗（找不到 FLASH/RAM 行、找不到 MEMORY block、找不到 .isr_vector 等）
 - Pinned-object section 轉換（請驗證 section 名稱）
 - 裸 .o 放置（需手動確認）
-- RAM execute-from-RAM（無法自動轉換，需 `AT>` + startup copy）
+- RAM execute（整個 .o）：自動轉換，不發 warning（使用者不需要做任何動作）
+- RAM execute（function 層級 `i.Func` / `.text.Func`）：無法自動轉換，warning 要求原始碼加 `__attribute__`
+- RAM execute（獨立 exec region，無 `+RW/+ZI`）：不轉換，warning 建議改用混合式 region
 - Region 無 size 且無 romOrigin/romLength（LENGTH = 0）
 - 未識別的 exec region body（無任何已知 pattern）

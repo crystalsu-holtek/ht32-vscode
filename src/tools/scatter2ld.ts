@@ -16,6 +16,7 @@ interface MemRegion {
   binarySects?:   string[];      // section names extracted from "name.o (SECT)" patterns (binary embed regions)
   bareObjRefs?:   string[];      // bare .o filenames (no section specifier) in dedicated Flash rx region → auto-generated SECTIONS entry
   objPlacements?: ObjPlacement[]; // "name.o(+XO/+RO/+RW/+ZI)" → pinned-object SECTIONS entries
+  ramExecObjs?:   string[];      // bare .o in xrw+data region → execute from RAM via EXCLUDE_FILE + .data copy trick
 }
 
 interface CustomSection {
@@ -87,8 +88,10 @@ function hex(n: number): string {
 
 const BARE_OBJ_RE = /\b\w[\w.]*\.o\b(?!\s*\()/g;
 
-export const WARN_BARE_OBJ_FLASH = 'Region "{0}" at {1}: bare object(s) [{2}] auto-placed with .rodata/.data sections. Verify section names match actual .c content.';
-export const WARN_OBJ_PINNED     = 'Region "{0}" at {1}: "{2}" → pinned to {3} as [{4}]. Verify section names match actual .c/.s content.';
+export const WARN_BARE_OBJ_FLASH  = 'Region "{0}" at {1}: bare object(s) [{2}] auto-placed with .rodata/.data sections. Verify section names match actual .c content.';
+export const WARN_OBJ_PINNED      = 'Region "{0}" at {1}: "{2}" → pinned to {3} as [{4}]. Verify section names match actual .c/.s content.';
+export const WARN_RAM_EXEC_FUNC   = 'Region "{0}" at {1}: function-level RAM execution pattern "{2}" cannot be auto-converted — GCC requires __attribute__((section(".data"))) in source code.';
+export const WARN_RAM_EXEC_NO_DATA = 'Region "{0}" at {1}: object file "{2}" in dedicated RAM exec region (no +RW/+ZI) — not auto-converted. Use mixed RAM region (bare .o + .ANY(+RW+ZI)) to enable auto-conversion.';
 
 /** Return 1-based line number of "NAME BASE" in original scatter source, skipping commented lines. */
 function findExecRegionLine(src: string, name: string, base: number): number {
@@ -404,6 +407,33 @@ function buildFromTemplate(
     if (out === prev) warnings.push({ key: 'Template SECTIONS patch failed: could not locate /DISCARD/ to insert RAM sections.' });
   }
 
+  // ── Patch execute-from-RAM objects ────────────────────────────────────────
+  // Bare .o in xrw+data regions: add EXCLUDE_FILE to .text/.rodata, insert into .data before _edata.
+  const ramExecObjsAll = memRegions.flatMap(r => r.ramExecObjs ?? []);
+  if (ramExecObjsAll.length > 0) {
+    const exclExpr = `EXCLUDE_FILE(${ramExecObjsAll.map(o => `*${o}`).join(' ')}) `;
+    // Escape $ so JS replace() does not interpret $1/$& as backreferences.
+    const safeExclExpr = exclExpr.replace(/\$/g, '$$$$');
+    const prevExcl = out;
+    out = out
+      .replace(/\*\(\.text\)/g,     `*(${safeExclExpr}.text)`)
+      .replace(/\*\(\.text\*\)/g,   `*(${safeExclExpr}.text*)`)
+      .replace(/\*\(\.rodata\)/g,   `*(${safeExclExpr}.rodata)`)
+      .replace(/\*\(\.rodata\*\)/g, `*(${safeExclExpr}.rodata*)`);
+    if (out === prevExcl) warnings.push({ key: 'Template patch failed: could not locate .text/.rodata to add EXCLUDE_FILE for execute-from-RAM objects.' });
+    const ramExecLines = ramExecObjsAll.map(o => `    *${o}(.text .text* .rodata .rodata*)`).join('\n');
+    const safeRamExecLines = ramExecLines.replace(/\$/g, '$$$$');
+    const prev = out;
+    // Match the ALIGN line immediately before _edata so the alignment stays AFTER the
+    // inserted objects, keeping _edata 4-byte aligned for the startup copy loop.
+    out = out.replace(/([ \t]*\.\s*=\s*ALIGN\(\d+\)\s*;[\r\n]+[ \t]*_edata\s*=\s*\.)/, `${safeRamExecLines}\n\n$1`);
+    if (out === prev) {
+      // Fallback: template has no ALIGN before _edata — insert directly before _edata.
+      out = out.replace(/([ \t]*_edata\s*=\s*\.)/, `${safeRamExecLines}\n\n$1`);
+    }
+    if (out === prev) warnings.push({ key: 'Template patch failed: could not locate _edata to insert execute-from-RAM objects.' });
+  }
+
   return { ld: out, warnings, codeRegionName: 'FLASH', ramRegionName: 'RAM' };
 }
 
@@ -489,8 +519,18 @@ export function scatter2ld(
         }
       }
 
+      // Detect function-level RAM execution patterns (i.FuncName / .text.FuncName) in RAM regions.
+      // These require __attribute__((section)) in source code — cannot auto-convert.
+      if (attrs === 'xrw') {
+        const funcRe = /(?:\*|[\w.]+)\.o\s*\(\s*(i\.[A-Za-z_]\w*|\.text\.[A-Za-z_]\w*)/g;
+        let fm: RegExpExecArray | null;
+        while ((fm = funcRe.exec(er.body)) !== null) {
+          warnings.push({ key: WARN_RAM_EXEC_FUNC, args: [er.name, hex(er.base), fm[1]], line: erLine });
+        }
+      }
+
       // Bare .o at fixed Flash address (rx, no other patterns): auto-generate SECTIONS entry.
-      // xrw (RAM execute-from-RAM) still needs AT> + startup copy — emit WARNING instead.
+      // xrw without data: dedicated RAM exec region — warn, not auto-converted.
       const bareObjRefs: string[] = [];
       if (!hasCode && !hasData && binarySects.length === 0 && namedSects.length === 0 && objPlacements.length === 0) {
         const bareObjs = [...er.body.matchAll(BARE_OBJ_RE)].map(m => m[0]);
@@ -500,23 +540,23 @@ export function scatter2ld(
             warnings.push({ key: WARN_BARE_OBJ_FLASH, args: [er.name, hex(er.base), bareObjs.join(', ')], line: erLine });
           } else {
             for (const obj of bareObjs) {
-              warnings.push({ key: 'Region "{0}" at {1}: object file "{2}" in RAM region cannot be auto-converted — execute-from-RAM requires AT> and startup copy routine.', args: [er.name, hex(er.base), obj], line: erLine });
+              warnings.push({ key: WARN_RAM_EXEC_NO_DATA, args: [er.name, hex(er.base), obj], line: erLine });
             }
           }
         }
       }
 
-      // RAM region with both bare .o and +RW/+ZI: the .o files are execute-from-RAM objects mixed
-      // with normal data placement. The bare .o are silently skipped by the hasData branch above;
-      // detect them here and warn explicitly so the user knows manual AT> + startup copy is required.
+      // RAM region with bare .o + +RW/+ZI: auto-convert via EXCLUDE_FILE + .data copy trick.
+      // Bare .o are skipped by the hasData guard above; detect them here and store for LD generation.
+      const ramExecObjs: string[] = [];
       if (hasData && attrs === 'xrw') {
         const ramBareObjs = [...er.body.matchAll(BARE_OBJ_RE)].map(m => m[0]);
-        for (const obj of ramBareObjs) {
-          warnings.push({ key: 'Region "{0}" at {1}: object file "{2}" requires execute-from-RAM (AT> FLASH + startup copy routine) — not auto-converted. Add manually to the generated .ld.', args: [er.name, hex(er.base), obj], line: erLine });
+        if (ramBareObjs.length > 0) {
+          ramExecObjs.push(...ramBareObjs);
         }
       }
 
-      memRegions.push({ ldName, attrs, origin: er.base, length, hasCode, hasData, binarySects, bareObjRefs, objPlacements });
+      memRegions.push({ ldName, attrs, origin: er.base, length, hasCode, hasData, binarySects, bareObjRefs, objPlacements, ramExecObjs });
 
       for (const sn of namedSects) {
         customSections.push({
@@ -582,6 +622,14 @@ export function scatter2ld(
   if (opts.templateLd) {
     return buildFromTemplate(opts.templateLd, memRegions, customSections, flashRegion, ramRegion, warnings);
   }
+
+  // Collect bare .o files from RAM exec regions for EXCLUDE_FILE + .data copy generation.
+  // (Only needed for full-gen path; buildFromTemplate computes this independently.)
+  // No $ escaping needed: used directly in template literals, not passed to String.replace().
+  const allRamExecObjs = memRegions.flatMap(r => r.ramExecObjs ?? []);
+  const excludeFile    = allRamExecObjs.length > 0
+    ? `EXCLUDE_FILE(${allRamExecObjs.map(o => `*${o}`).join(' ')}) `
+    : '';
 
   // Use expression form so patchLdStackTop() can cap _estack to Settings.ini safe value.
   const ramName    = ramRegion?.ldName ?? 'RAM';
@@ -652,8 +700,8 @@ ${hasResetRegion ? `  .isr_vector :
   .text :
   {
     . = ALIGN(4);
-    *(.text)
-    *(.text*)
+    *(${excludeFile}.text)
+    *(${excludeFile}.text*)
     *(.glue_7)
     *(.glue_7t)
     *(.eh_frame)
@@ -666,8 +714,8 @@ ${hasResetRegion ? `  .isr_vector :
   .rodata :
   {
     . = ALIGN(4);
-    *(.rodata)
-    *(.rodata*)
+    *(${excludeFile}.rodata)
+    *(${excludeFile}.rodata*)
     . = ALIGN(4);
   } >${flashRegion?.ldName ?? 'FLASH'}
 
@@ -709,7 +757,7 @@ ${hasResetRegion ? `  .isr_vector :
     _sdata = .;
     *(.data)
     *(.data*)
-    . = ALIGN(4);
+${allRamExecObjs.length > 0 ? allRamExecObjs.map(o => `    *${o}(.text .text* .rodata .rodata*)`).join('\n') + '\n' : ''}    . = ALIGN(4);
     _edata = .;
   } >${ramRegion.ldName} AT> ${flashRegion?.ldName ?? 'FLASH'}
 
