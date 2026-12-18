@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as fs from "fs";
 import * as path from "path";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { scatter2ld, WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED } from "./scatter2ld";
+import { scatter2ld, WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED, applyRamExecPatch, WARN_RAM_PATCH_NO_TEXT, WARN_RAM_PATCH_NO_EDATA } from "./scatter2ld";
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList } from './utils';
 import { readProjectSettings, writeProjectSettings, ProjectSettings, bgDirToProjectRoot } from "./settingsWebview";
 import { patchSrecMakeBat } from './afterbuildSync';
@@ -85,7 +85,7 @@ export type Uv2MakeOptions = {
 };
 
 export type FileRomOption = { origin: string; length: string };
-export type FileOption    = { exclude?: true; xo?: true; rom?: FileRomOption };
+export type FileOption    = { exclude?: true; xo?: true; rom?: FileRomOption; ram?: true };
 
 /** Return true if the file is a Holtek misc.c whose StackUsageAnalysisInit GCC path
  *  is broken (date <= 2025-12-02) and needs to be patched to weak. */
@@ -381,24 +381,23 @@ function translateKeilPostBuildCmd(
   // Skip bare system commands (no directory component) — e.g. "cmd.exe /C someOtherCmd ..."
   if (!rawPath.includes('/') && !rawPath.includes('\\')) return '';
   const absPath   = path.resolve(projDir, rawPath.replace(/\//g, path.sep));
-  // Also copies the bat to wsRoot as a side effect (needed by Case 1 below).
-  const pathToken = relocateAndTokeniseBat(absPath, wsRoot, projDir, warnings);
 
   // Case 1: direct call to srec_make.bat.
-  // Copy srec_make.bat to wsRoot unchanged (Keil still works), then create
-  // srec_make_vscode.bat (path-patched for VSCode) alongside it.
-  // postBuildCmd references srec_make_vscode.bat from the start.
+  // Create srec_make_vscode.bat alongside srec_make.bat (same directory).
+  // Keil continues to call srec_make.bat unchanged; VSCode calls srec_make_vscode.bat.
+  // Check before relocateAndTokeniseBat to avoid the wsRoot copy side-effect for Case 1.
   if (path.basename(rawPath).toLowerCase() === 'srec_make.bat') {
-    const destBat   = path.join(wsRoot, path.basename(absPath));
-    const vscodeBat = path.join(path.dirname(destBat), 'srec_make_vscode.bat');
+    const vscodeBat = path.join(path.dirname(absPath), 'srec_make_vscode.bat');
     try {
-      const batContent = fs.readFileSync(destBat, 'utf8');
+      const batContent = fs.readFileSync(absPath, 'utf8');
       fs.writeFileSync(vscodeBat, patchSrecMakeBat(batContent, targetName, deviceName));
     } catch (e) {
       warnings?.push({ message: vscode.l10n.t("Could not create srec_make_vscode.bat ({0}); post-build command may fail. Run 'Open Project' to retry.", (e as NodeJS.ErrnoException).message ?? String(e)) });
     }
     return relocateAndTokeniseBat(vscodeBat, wsRoot);
   }
+
+  const pathToken = relocateAndTokeniseBat(absPath, wsRoot, projDir, warnings);
 
   // Extract IC_NAME: 4th token of original command (after bat, mode, @L)
   const tokens = m[2].trim().split(/\s+/);
@@ -576,7 +575,9 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
   fs.mkdirSync(gnuArmDir, { recursive: true });
 
   // Library projects (.a output) do not need a linker script.
-  const ldFileName = infoRaw.isLibrary ? '' : generateLinkerScript(gnuArmDir, projDir, info, deviceName ?? effectiveOpts.mcu, parsedHeapSize, parsedStackSize, info.ramLength, infoRaw.gnuArmTemplate, convWarnings, stackSafeLength, opts.extPath);
+  const { ldName: ldFileName, ramExecObjNames: scatterRamObjs } = infoRaw.isLibrary
+    ? { ldName: '', ramExecObjNames: [] as string[] }
+    : generateLinkerScript(gnuArmDir, projDir, info, deviceName ?? effectiveOpts.mcu, parsedHeapSize, parsedStackSize, info.ramLength, infoRaw.gnuArmTemplate, convWarnings, stackSafeLength, opts.extPath);
   // bgDir-relative path to the .ld file — stored in meta.json and passed to makefileText.
   const ldRelPath = ldFileName ? path.relative(outDirAbs, path.join(gnuArmDir, ldFileName)).replace(/\\/g, '/') : '';
 
@@ -744,6 +745,27 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
       if (opt.xo)  logInfo(`File set to execute-only (-mpure-code): ${path.basename(rel)}`);
       if (opt.rom) logInfo(`File assigned to ROM region ${opt.rom.origin}: ${path.basename(rel)}`);
     }
+  }
+
+  // Map scatter-derived RAM exec .o names back to source file paths in meta.
+  if (scatterRamObjs.length > 0) {
+    const allFiles = Object.values(metaGroups).flat();
+    for (const objName of scatterRamObjs) {
+      const base = path.basename(objName, '.o').toLowerCase();
+      const matches = allFiles.filter(f => path.basename(f, path.extname(f)).toLowerCase() === base);
+      if (matches.length === 1) {
+        metaFileOptions[matches[0]] = { ...metaFileOptions[matches[0]], ram: true };
+        logInfo(`Scatter RAM exec: ${path.basename(matches[0])}`);
+      } else if (matches.length > 1) {
+        convWarnings.push({ message: vscode.l10n.t('Scatter RAM exec: "{0}" matches multiple source files [{1}] — set Execute from RAM manually via File Settings.', objName, matches.map(f => path.basename(f)).join(', ')), file: '' });
+        logWarn(`Scatter RAM exec: ${objName} matches multiple files, skipped auto-assign`);
+      }
+    }
+  }
+
+  // Apply RAM exec patch to the generated linker script now that metaFileOptions is final.
+  if (ldFileName) {
+    patchLinkerScriptRam(path.join(gnuArmDir, ldFileName), metaFileOptions);
   }
 
   const meta = {
@@ -3072,6 +3094,54 @@ export function patchLinkerScriptRom(
   logInfo(`patchLinkerScriptRom: applied ${romFiles.length} ROM region(s) in ${path.basename(ldPath)}`);
 }
 
+/**
+ * Patch a GNU LD linker script to add/remove per-file execute-from-RAM assignments.
+ * Uses EXCLUDE_FILE on .text/.rodata and inserts the .o into .data for startup copy.
+ * Calling with empty/undefined fileOptions removes all previously-added entries.
+ */
+export function patchLinkerScriptRam(
+  ldPath: string,
+  fileOptions: Record<string, { ram?: true }> | undefined,
+): void {
+  if (!fs.existsSync(ldPath)) {
+    logWarn(`patchLinkerScriptRam: linker script not found: ${ldPath}`);
+    return;
+  }
+
+  // ── Step 1: Collect files with ram: true ──────────────────────────────────
+  const objNames: string[] = [];
+  if (fileOptions) {
+    for (const [metaPath, fo] of Object.entries(fileOptions)) {
+      if (!fo.ram) continue;
+      objNames.push(path.basename(metaPath, path.extname(metaPath)) + '.o');
+    }
+  }
+
+  let ld = fs.readFileSync(ldPath, 'utf8');
+
+  // ── Step 2: Remove previously-inserted RAM exec lines ────────────────────
+  // Remove EXCLUDE_FILE(...) added to .text/.rodata wildcards.
+  ld = ld.replace(/\*\(EXCLUDE_FILE\([^)]*\) (\.(?:text|rodata)\*?)\)/g, '*($1)');
+  // Remove *obj.o(.text .text* .rodata .rodata*) lines inserted before _edata.
+  // Use \r?\n to handle both LF and CRLF line endings.
+  ld = ld.replace(/^[ \t]*\*[\w./]+\.o\(\.text \.text\* \.rodata \.rodata\*\)[ \t]*\r?\n/gm, '');
+  ld = ld.replace(/\n{3,}/g, '\n\n');
+
+  if (objNames.length === 0) {
+    fs.writeFileSync(ldPath, ld, 'utf8');
+    return;
+  }
+
+  // ── Step 3: Apply patch via shared helper ─────────────────────────────────
+  const { ld: patched, warnKeys } = applyRamExecPatch(ld, objNames);
+  for (const key of warnKeys) {
+    logWarn(`patchLinkerScriptRam: ${key === WARN_RAM_PATCH_NO_TEXT ? '.text/.rodata pattern not found' : '_edata not found'} in ${path.basename(ldPath)}`);
+  }
+
+  fs.writeFileSync(ldPath, patched, 'utf8');
+  logInfo(`patchLinkerScriptRam: applied ${objNames.length} RAM exec object(s) in ${path.basename(ldPath)}`);
+}
+
 export function lookupSramFromSettings(deviceName: string, extPath: string): string | undefined {
   const iniPath = path.join(extPath, 'conf', 'Settings.ini');
   if (!fs.existsSync(iniPath)) return undefined;
@@ -3096,7 +3166,7 @@ export function lookupSramFromSettings(deviceName: string, extPath: string): str
 // Informational warnings (conversion succeeded; user should verify) → output channel only, not Problems.
 const SCATTER_INFORMATIONAL_KEYS = new Set([WARN_BARE_OBJ_FLASH, WARN_OBJ_PINNED]);
 
-function convertSctToLd(sctText: string, _templateRoot: string, deviceName?: string, heapSize?: string, stackSize?: string, ramLength?: string, sctFile?: string, warnings?: ConversionWarning[], romOrigin?: string, romLength?: string, templateLd?: string): { ld: string; codeRegionName: string } {
+function convertSctToLd(sctText: string, _templateRoot: string, deviceName?: string, heapSize?: string, stackSize?: string, ramLength?: string, sctFile?: string, warnings?: ConversionWarning[], romOrigin?: string, romLength?: string, templateLd?: string): { ld: string; codeRegionName: string; ramExecObjNames: string[] } {
   const result = scatter2ld(sctText, { deviceName, heapSize, stackSize, ramLength, romOrigin, romLength, templateLd });
   for (const w of result.warnings) {
     const msg = vscode.l10n.t(w.key, ...(w.args ?? []));
@@ -3105,10 +3175,10 @@ function convertSctToLd(sctText: string, _templateRoot: string, deviceName?: str
       warnings?.push({ message: msg, file: sctFile ?? '', line: w.line !== undefined ? w.line - 1 : undefined });
     }
   }
-  return { ld: result.ld, codeRegionName: result.codeRegionName };
+  return { ld: result.ld, codeRegionName: result.codeRegionName, ramExecObjNames: result.ramExecObjNames };
 }
 
-function generateLinkerScript(outDir: string, projDir: string, info: Extracted, mcu?: string, heapSize?: string, stackSize?: string, ramLength?: string, templateRoot?: string, warnings?: ConversionWarning[], stackSafeLength?: string, extPath?: string): string {
+function generateLinkerScript(outDir: string, projDir: string, info: Extracted, mcu?: string, heapSize?: string, stackSize?: string, ramLength?: string, templateRoot?: string, warnings?: ConversionWarning[], stackSafeLength?: string, extPath?: string): { ldName: string; ramExecObjNames: string[] } {
   // 有 scatter.sct：優先用它來產生 ld（scatter 路徑是相對於 projDir）
   // Keep original scatter filename (basename with .sct/.lin → .ld) so -T flag matches.
   const scatterAbs = info.scatter ? path.resolve(projDir, info.scatter) : undefined;
@@ -3122,7 +3192,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
     if (scatterExt === '.ld') {
       fs.copyFileSync(scatterAbs, outLd);
       logInfo(`Copied linker script (already GCC format): ${scatterAbs}`);
-      return scatterLdName;
+      return { ldName: scatterLdName, ramExecObjNames: [] };
     }
     let sctText: string | undefined;
     let sctTemplateLd: string | undefined;
@@ -3191,7 +3261,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
 
         fs.writeFileSync(outLd, ldText);
         logInfo(`Generated ${scatterLdName} from scatter: ${scatterAbs}`);
-        return scatterLdName;
+        return { ldName: scatterLdName, ramExecObjNames: sctResult.ramExecObjNames };
       } catch (e: any) {
         logWarn(`convertSctToLd failed (${e?.message}), fallback to FWLib linker.ld`);
         warnings?.push({ message: vscode.l10n.t("Linker script conversion failed ({0}); falling back to FWLib linker.ld", e?.message ?? '') });
@@ -3238,7 +3308,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
     ld49 = patchLdStackSections(ld49);
     fs.writeFileSync(path.join(outDir, matchLd), ld49);
     logInfo(`generateLinkerScript: 49x FWLib ${matchLd} (heap=${heapSize ?? '?'}, stack=${stackSize ?? '?'})`);
-    return matchLd;
+    return { ldName: matchLd, ramExecObjNames: [] };
   }
 
   // ── STD：linker.ld 在 templateRoot 內 ────────────────────────────────────
@@ -3272,7 +3342,7 @@ function generateLinkerScript(outDir: string, projDir: string, info: Extracted, 
     logInfo(`generateLinkerScript: linker_oldversion.ld also written`);
   }
 
-  return 'linker.ld';
+  return { ldName: 'linker.ld', ramExecObjNames: [] };
 }
 
 /**

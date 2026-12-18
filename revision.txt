@@ -2,6 +2,34 @@
 Holtek HT32 VS Code Extension — Revision History
 ================================================================================
 
+v0.4.0  (from v0.3.6)
+--------------------------------------------------------------------------------
+
+新功能
+- File Settings：新增「Execute from RAM」選項；
+  勾選後將該檔案的 .text/.rodata 以 EXCLUDE_FILE 從 Flash 排除，並在 .data section 插入對應行，
+  使 startup 程式碼將函式複製到 RAM 執行；與 ROM Region 互斥（選一不選另一）；
+  Keil scatter 轉換時自動偵測 RAM exec 區段並寫入 meta.fileOptions
+- File Settings：檔案標籤新增 `[ram]` 顯示
+
+修正
+- PostBuildPseudoterminal：Windows 某些版本 `cmd /c "xxx.bat args"` 解析異常（bare bat 加 `.\` 前綴）
+  根因：Node.js spawn 因引數含空格自動加引號，產生 `cmd /c "afterbuild.bat args"` 格式；
+  部分 Windows 版本對這種格式解析異常，導致「不是內部或外部命令」錯誤；
+  修正：postBuildCmd 為 bare bat（無路徑前綴）時自動補 `.\`，強制指向當前目錄解析
+- PostBuildPseudoterminal：bat 內部呼叫其他 bat 在某些電腦失敗
+  根因：企業電腦或安全軟體設定 `NoDefaultCurrentDirectoryInExePath` 環境變數，
+  禁用 cmd 搜尋 current directory，inner bat 呼叫找不到目標；
+  修正：spawn 時在子行程 env copy 中刪除該變數，不影響 VS Code 本身環境
+- cpptoolsProvider：首次開啟多專案工作區，cpptools 顯示 `cannot open source file ht32.h`，重開才消失
+  根因：`notifyLoaded()` 在 `notifyReady` 之後沒有呼叫 `didChangeCustomConfiguration`；
+  `notifyReady` 之前已開啟的檔案用 fallback config 查詢，之後不會自動重查；
+  `connect()` deferred 路徑也有同樣漏洞；
+  修正：`notifyLoaded()` 移除 else，每次都呼叫 `didChangeCustomConfiguration`；
+  `connect()` deferred/retry 路徑同步補上
+
+================================================================================
+
 v0.3.4  (from v0.3.3)
 --------------------------------------------------------------------------------
 

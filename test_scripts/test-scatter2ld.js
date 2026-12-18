@@ -1,5 +1,5 @@
 'use strict';
-const { scatter2ld, WARN_RAM_EXEC_FUNC, WARN_RAM_EXEC_NO_DATA } = require('../out/tools/scatter2ld');
+const { scatter2ld, WARN_RAM_EXEC_FUNC, WARN_RAM_EXEC_NO_DATA, WARN_RAM_EXEC_ADDR } = require('../out/tools/scatter2ld');
 
 // ─────────────────────────────────────────────────────────────────
 // Helpers
@@ -240,6 +240,16 @@ run('dedicated RAM exec region: no EXCLUDE_FILE generated', () => {
   const { ld } = scatter2ld(SCT_RAM_EXEC_DEDICATED);
   assert(!ld.includes('EXCLUDE_FILE'),
     'should NOT generate EXCLUDE_FILE for dedicated region (not auto-converted)');
+});
+
+// ── Case 4b: mixed RAM exec with specific address → WARN_RAM_EXEC_ADDR ──
+run('mixed RAM exec region: WARN_RAM_EXEC_ADDR emitted for specific address', () => {
+  const { warnings } = scatter2ld(SCT_RAM_EXEC_MIXED);
+  assert(hasWarning(warnings, WARN_RAM_EXEC_ADDR),
+    'should emit WARN_RAM_EXEC_ADDR when bare .o in xrw+data region has specific base address');
+  const w = warnings.find(w => w.key === WARN_RAM_EXEC_ADDR);
+  assert(w.args[1] === '0x20000100', `args[1] should be the RAM base address, got "${w.args[1]}"`);
+  assert(w.args[2].includes('ram_fun.o'), `args[2] should list the object files`);
 });
 
 // ── Case 5: normal scatter — no RAM exec ────────────────────────

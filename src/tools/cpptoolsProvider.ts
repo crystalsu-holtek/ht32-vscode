@@ -48,7 +48,10 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
           retryApi.notifyReady(this);
           this._ready = true;
           this._pendingNotify = false;
+          retryApi.didChangeCustomConfiguration(this);
+          retryApi.didChangeCustomBrowseConfiguration(this);
           log('CppTools provider: notifyReady (deferred, retry)');
+          log('CppTools provider: didChangeCustomConfiguration (deferred, retry)');
         }
       });
       return;
@@ -62,14 +65,19 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
       api.notifyReady(this);
       this._ready = true;
       this._pendingNotify = false;
+      api.didChangeCustomConfiguration(this);
+      api.didChangeCustomBrowseConfiguration(this);
       log('CppTools provider: notifyReady (deferred)');
+      log('CppTools provider: didChangeCustomConfiguration (deferred)');
     }
   }
 
   private _log: (msg: string) => void = () => {};
   setLog(fn: (msg: string) => void) { this._log = fn; }
 
-  /** 載入（或重新載入）所有專案設定後呼叫，第一次觸發 notifyReady，之後觸發 didChangeCustomConfiguration。 */
+  /** 載入（或重新載入）所有專案設定後呼叫。第一次呼叫 notifyReady，之後每次都呼叫
+   *  didChangeCustomConfiguration，確保 cpptools 重查所有已開啟檔案（包含 notifyReady
+   *  之前已用 fallback config 查過的）。 */
   notifyLoaded(): void {
     if (!this._api) {
       this._pendingNotify = true;
@@ -80,11 +88,10 @@ export class Ht32CppToolsProvider implements CustomConfigurationProvider {
       this._api.notifyReady(this);
       this._ready = true;
       this._log('CppTools provider: notifyReady');
-    } else {
-      this._api.didChangeCustomConfiguration(this);
-      this._api.didChangeCustomBrowseConfiguration(this);
-      this._log('CppTools provider: didChangeCustomConfiguration');
     }
+    this._api.didChangeCustomConfiguration(this);
+    this._api.didChangeCustomBrowseConfiguration(this);
+    this._log('CppTools provider: didChangeCustomConfiguration');
   }
 
   /** tab 切換 / active project 切換時呼叫，強制 cpptools 重新查詢當前檔案設定。 */

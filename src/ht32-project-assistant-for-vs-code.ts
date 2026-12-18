@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { exec as cpExec, spawn, ExecException, ExecOptions } from 'child_process';
 import { XMLParser } from 'fast-xml-parser';
-import { uv2make, regenerateMakefileFlags, parseUvmpw, generateCompileRuleSection, extractDeviceInfoFromUvprojx, getAllPdscPaths, findSvdFile, clearSvdCache, generateStackAnalysis, buildCCDb, writeCCDbFromLists, buildMakefileText, fwlRootFromSourcePath, patchLinkerScriptRom, miscCNeedsRedefine, patchMiscCWeak, ensureStackAnalysisStrong, ensureStackAnalysisWeak, Meta, readProjectMeta, refreshDerivedFiles, LOG_WRITE, ConversionWarning } from './tools/uv2make';
+import { uv2make, regenerateMakefileFlags, parseUvmpw, generateCompileRuleSection, extractDeviceInfoFromUvprojx, getAllPdscPaths, findSvdFile, clearSvdCache, generateStackAnalysis, buildCCDb, writeCCDbFromLists, buildMakefileText, fwlRootFromSourcePath, patchLinkerScriptRom, patchLinkerScriptRam, miscCNeedsRedefine, patchMiscCWeak, ensureStackAnalysisStrong, ensureStackAnalysisWeak, Meta, readProjectMeta, refreshDerivedFiles, LOG_WRITE, ConversionWarning } from './tools/uv2make';
 import { ensureToolchain, locateArmGcc, locateMake } from './tools/toolchain';
 import { openSettingsPanel, AutoLoaderEntry, readProjectSettings, writeProjectSettings, scanAdapters, notifySettingsLinkerScriptsChanged, bgDirToProjectRoot, selectIfaceCfgForProbe, runOpenocdProbe, findPyocdExeQuick, scanPyocdProbes, getLastBrowseUri, saveLastBrowseDir } from './tools/settingsWebview';
 import { openCreateProjectPanel, generateProjectFiles } from './tools/createProject';
@@ -55,6 +55,7 @@ const CHANNEL = vscode.window.createOutputChannel('HT32 VSCode');
 function logInfo(msg: string) { CHANNEL.appendLine(`[INFO] ${msg}`); }
 function logWarn(msg: string) { CHANNEL.appendLine(`[WARN] ${msg}`); }
 function logError(msg: string) { CHANNEL.appendLine(`[ERROR] ${msg}`); }
+function logDebug(msg: string) { if (vscode.workspace.getConfiguration('ht32').get<boolean>('verboseLog', false)) { CHANNEL.appendLine(`[DEBUG] ${msg}`); } }
 
 /** ====== Shared Pseudoterminal helpers ====== */
 
@@ -321,7 +322,13 @@ class PostBuildPseudoterminal implements vscode.Pseudoterminal {
     const wsRoot     = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
     const resolvedCwd = this.cwd.replace(RESOLVE_WS_RE, wsRoot);
     this.writeEmitter.fire(`\x1b]7;${vscode.Uri.file(resolvedCwd).toString()}\x07`);
-    this.writeEmitter.fire(`\x1b[2m${this.command}\x1b[0m\r\n`);
+    // Bare bat filename (no path qualifier) causes `cmd /c "xxx.bat args"` to fail on some
+    // Windows versions because Node.js wraps the whole argument in quotes. Prefix with .\
+    // to force current-directory resolution and avoid the ambiguous-quote parsing.
+    const command = process.platform === 'win32' && /^[^.\\/"][^\\/\s]*\.bat(?:\s|$)/i.test(this.command)
+      ? `.\\${this.command}`
+      : this.command;
+    this.writeEmitter.fire(`\x1b[2m${command}\x1b[0m\r\n`);
     let done = false;
     const splitter = new LineSplitter((raw, end) => this.writeEmitter.fire(raw + end));
     const isWin = process.platform === 'win32';
@@ -352,9 +359,12 @@ class PostBuildPseudoterminal implements vscode.Pseudoterminal {
     } else {
       decoder = new TextDecoder('utf-8');
     }
+    const spawnEnv: NodeJS.ProcessEnv = { ...process.env, PATH };
+    delete spawnEnv['NoDefaultCurrentDirectoryInExePath'];
+    logDebug(`NoDefaultCurrentDirectoryInExePath: VS Code=${process.env['NoDefaultCurrentDirectoryInExePath'] ?? '(not set)'}, child=${spawnEnv['NoDefaultCurrentDirectoryInExePath'] ?? '(not set)'}`);
     this.proc = spawn(
-      isWin ? 'cmd' : 'sh', [isWin ? '/c' : '-c', this.command],
-      { cwd: resolvedCwd, env: { ...process.env, PATH }, windowsHide: true },
+      isWin ? 'cmd' : 'sh', [isWin ? '/c' : '-c', command],
+      { cwd: resolvedCwd, env: spawnEnv, windowsHide: true },
     );
     this.proc.stdout?.on('data', (d: Buffer) => splitter.push(decoder.decode(d, { stream: true })));
     this.proc.stderr?.on('data', (d: Buffer) => splitter.push(decoder.decode(d, { stream: true })));
@@ -386,8 +396,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
   extensionVersion = (ctx.extension.packageJSON as any).version as string || '';
   CHANNEL.show(true);
   logInfo(vscode.l10n.t('Extension activating...'));
-  ht32CppToolsProvider.setLog(() => {});
-  ht32CppToolsProvider.connect(msg => logInfo(msg), msg => logWarn(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
+  ht32CppToolsProvider.setLog(msg => logDebug(msg));
+  ht32CppToolsProvider.connect(msg => logDebug(msg), msg => logWarn(msg)); // 非同步，不 await；provider 準備好之前不會 notifyReady
 
   // 只在 extensionPath 改變時（升版後首次啟動）才寫入，避免每次啟動都寫 settings.json
   // 存 forward slash：${config:ht32.internal.extensionRoot} 展開後直接給 OpenOCD TCL 用，反斜線會被 TCL 當 escape 吃掉
@@ -395,7 +405,6 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const extPathFwdSlash = ctx.extensionPath.replace(/\\/g, '/');
   if (globalCfg.get<string>('ht32.internal.extensionRoot') !== extPathFwdSlash) {
     await globalCfg.update('ht32.internal.extensionRoot', extPathFwdSlash, vscode.ConfigurationTarget.Global);
-    logInfo(`ht32.internal.extensionRoot updated → ${extPathFwdSlash}`);
   }
   setContextHasProject(false);
 
@@ -1152,7 +1161,6 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
   ctx.subscriptions.push(
     vscode.debug.onDidTerminateDebugSession(session => {
-      logInfo(`[debug] terminate session=${session.id} type=${session.configuration.type} tracked=${ourDebugSessionIds.has(session.id)}`);
       if (ourDebugSessionIds.has(session.id)) {
         ourDebugSessionIds.delete(session.id);
         const focusHt32 = () => {
@@ -1468,7 +1476,6 @@ function applyPrebuiltDiagnostics(warnings: { file: string; projName: string }[]
   for (const [uriStr, diags] of diagMap) {
     prebuiltDiagCollection.set(vscode.Uri.parse(uriStr), diags);
   }
-  logInfo(`Prebuilt warnings set in Problems panel: ${warnings.length} file(s)`);
 }
 
 /** Populate the Problems panel with general conversion warnings (device not found, missing paths, etc.) */
@@ -1493,7 +1500,6 @@ function applyConvertDiagnostics(entries: { message: string; file: string; line?
   for (const [uriStr, diags] of diagMap) {
     convertDiagCollection.set(vscode.Uri.parse(uriStr), diags);
   }
-  logInfo(`Convert warnings set in Problems panel: ${entries.length}`);
 }
 
 /** ====== helpers ====== */
@@ -1683,12 +1689,12 @@ function pickMultiPanel(opts: {
   });
 }
 
-/** Webview panel for per-file build settings (exclude, execute-only, ROM region). */
+/** Webview panel for per-file build settings (exclude, execute-only, execute-from-RAM, ROM region). */
 function showFileSettingsPanel(
   fileName: string,
-  current: { exclude?: true; xo?: true; rom?: { origin: string; length: string } },
+  current: { exclude?: true; xo?: true; ram?: true; rom?: { origin: string; length: string } },
   romRegions: Array<{ name: string; origin: string; length: string }>,
-): Promise<{ exclude?: true; xo?: true; rom?: { origin: string; length: string } } | undefined> {
+): Promise<{ exclude?: true; xo?: true; ram?: true; rom?: { origin: string; length: string } } | undefined> {
   return new Promise(resolve => {
     const panel = vscode.window.createWebviewPanel(
       'ht32FileSettings',
@@ -1724,6 +1730,8 @@ function showFileSettingsPanel(
       excludeDesc:  vscode.l10n.t('File will not be compiled or assembled.'),
       xo:           vscode.l10n.t('Execute-only (-mpure-code)'),
       xoDesc:       vscode.l10n.t('Marks the file\'s code section as execute-only (no data reads). Cortex-M23/M33 only.'),
+      ram:          vscode.l10n.t('Execute from RAM'),
+      ramDesc:      vscode.l10n.t('Code is stored in Flash and copied to RAM at startup. Useful for time-critical routines or Flash self-programming.'),
       romRegion:    vscode.l10n.t('ROM Region'),
       romDesc:      vscode.l10n.t('Place this file\'s code in a specific memory region (e.g. OPT_B).'),
       apply:        vscode.l10n.t('Apply'),
@@ -1747,6 +1755,8 @@ function showFileSettingsPanel(
   .toggle-text { display:flex; flex-direction:column; gap:2px; }
   .toggle-label { font-weight:600; font-size:0.92em; }
   .toggle-desc  { font-size:0.82em; color:var(--vscode-descriptionForeground); }
+  .toggle-row.disabled { opacity:0.4; pointer-events:none; }
+  .field.disabled select { opacity:0.4; pointer-events:none; }
   .field-label { font-size:0.82em; font-weight:600; margin-bottom:5px; color:var(--vscode-foreground); }
   .field-desc  { font-size:0.80em; color:var(--vscode-descriptionForeground); margin-bottom:5px; }
   select { width:100%; padding:5px 8px; background:var(--vscode-dropdown-background,var(--vscode-input-background));
@@ -1782,9 +1792,18 @@ function showFileSettingsPanel(
     </label>
   </div>
   <div class="field">
+    <label class="toggle-row${current.rom ? ' disabled' : ''}" id="ram-row">
+      <input type="checkbox" id="ram"${current.ram ? ' checked' : ''}${current.rom ? ' disabled' : ''}>
+      <span class="toggle-text">
+        <span class="toggle-label">${esc(i18n.ram)}</span>
+        <span class="toggle-desc">${esc(i18n.ramDesc)}</span>
+      </span>
+    </label>
+  </div>
+  <div class="field${current.ram ? ' disabled' : ''}" id="rom-field">
     <div class="field-label">${esc(i18n.romRegion)}</div>
     <div class="field-desc">${esc(i18n.romDesc)}</div>
-    <select id="rom">${regionOptionsHtml}</select>
+    <select id="rom"${current.ram ? ' disabled' : ''}>${regionOptionsHtml}</select>
   </div>
   <div class="footer">
     <button id="cancel">${esc(i18n.cancel)}</button>
@@ -1793,11 +1812,36 @@ function showFileSettingsPanel(
 </div>
 <script nonce="${nonce}">
   const vsc = acquireVsCodeApi();
+  const ramCb   = document.getElementById('ram');
+  const romSel  = document.getElementById('rom');
+  const ramRow  = document.getElementById('ram-row');
+  const romFld  = document.getElementById('rom-field');
+  ramCb.addEventListener('change', () => {
+    if (ramCb.checked) {
+      romSel.value = '0';
+      romFld.classList.add('disabled');
+      romSel.disabled = true;
+    } else {
+      romFld.classList.remove('disabled');
+      romSel.disabled = false;
+    }
+  });
+  romSel.addEventListener('change', () => {
+    if (romSel.value !== '0') {
+      ramCb.checked = false;
+      ramRow.classList.add('disabled');
+      ramCb.disabled = true;
+    } else {
+      ramRow.classList.remove('disabled');
+      ramCb.disabled = false;
+    }
+  });
   document.getElementById('apply').addEventListener('click', () => {
-    const romIdx = parseInt(document.getElementById('rom').value, 10);
+    const romIdx = parseInt(romSel.value, 10);
     vsc.postMessage({ type: 'apply',
       exclude: document.getElementById('exclude').checked,
       xo:      document.getElementById('xo').checked,
+      ram:     ramCb.checked,
       romIdx:  isNaN(romIdx) ? 0 : romIdx });
   });
   document.getElementById('cancel').addEventListener('click', () => vsc.postMessage({ type: 'cancel' }));
@@ -1813,6 +1857,8 @@ function showFileSettingsPanel(
         const idx = typeof msg.romIdx === 'number' ? msg.romIdx : 0;
         if (idx > 0 && idx <= romRegions.length) {
           result.rom = { origin: romRegions[idx - 1].origin, length: romRegions[idx - 1].length };
+        } else if (msg.ram) {
+          result.ram = true;
         }
         done(result);
       } else {
@@ -1828,11 +1874,9 @@ function showFileSettingsPanel(
 }
 
 async function withProgress<T>(title: string, task: () => Promise<T> | T): Promise<T | undefined> {
-  logInfo(`Progress: ${title}`);
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => {
     try {
       const r = await task();
-      logInfo(`Progress done: ${title}`);
       return r;
     } catch (err: any) {
       const msg = err?.message || String(err);
@@ -1843,22 +1887,6 @@ async function withProgress<T>(title: string, task: () => Promise<T> | T): Promi
   });
 }
 
-function exec(cmd: string, cwd: string): Promise<{ stdout: string; stderr: string }> {
-  const shellPath = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash';
-  const options: ExecOptions & { encoding: 'utf8' } = { cwd, shell: shellPath, encoding: 'utf8' };
-  logInfo(`$ ${cmd}`);
-  return new Promise((resolve, reject) => {
-    cpExec(cmd, options, (err: ExecException | null, stdout: string, stderr: string) => {
-      if (stdout) CHANNEL.appendLine(stdout);
-      if (stderr) CHANNEL.appendLine(stderr);
-      if (err) {
-        logError(`Command failed: ${cmd}`);
-        return reject(new Error(`Command failed: ${cmd}\n${stderr || err.message}`));
-      }
-      resolve({ stdout, stderr });
-    });
-  });
-}
 
 
 async function pickFile(globLabel: string, exts: string | string[], defaultUri?: vscode.Uri): Promise<string | undefined> {
@@ -2269,7 +2297,6 @@ async function smartRunTask(kind: 'build' | 'clean' | 'download' | 'erase') {
         if (fs.existsSync(buildDir)) {
           try {
             fs.rmSync(buildDir, { recursive: true, force: true });
-            logInfo(`Compiler flags changed → deleted ${buildDir} to force clean rebuild`);
           } catch (e) {
             logWarn(`Could not delete build dir: ${e}`);
           }
@@ -2486,6 +2513,12 @@ async function autoAttachProjectFromWorkspace(ctx: vscode.ExtensionContext, tree
       } catch { return false; }
     })();
     if (hasBuildGen) {
+      if (/[^\x00-\x7F]/.test(path.dirname(root))) {
+        await vscode.window.showWarningMessage(
+          vscode.l10n.t('Project path contains non-ASCII characters (e.g. Chinese). GDB and pyOCD may fail to debug or download firmware. Consider moving the project to an ASCII-only path.\n\n{0}', path.dirname(root)),
+          { modal: true }, vscode.l10n.t('OK'),
+        );
+      }
       // 儘早設 loading state：讓 tree view 在背景工作完成前顯示 spinner
       setContextHasProject(true);
       tree.setLoading(true);
@@ -2896,7 +2929,6 @@ function autoDetectIncbinDeps(
         const binName   = path.basename(incbinRel);  // "IAP.bin"
         const msg = vscode.l10n.t("{0} embeds `{1}` via .incbin — build {1} first, then place it at `{2}` relative to the Makefile directory before building this project.", path.basename(srcAbs), binName, incbinRel);
         warnings.push({ message: msg, file: srcAbs });
-        logInfo(`autoDetectIncbinDeps: warning emitted for ${path.basename(srcAbs)} → ${binName}`);
       }
     }
   }
@@ -5154,7 +5186,6 @@ async function generateTasksAndLaunchAndMakefile(
     const enabledFlashLoaders = projSettings.flashLoaders
       .filter(l => l.enabled !== false && l.flm && l.start && l.end);
     if (enabledFlashLoaders.length > 0) {
-      logInfo(`Flash Loaders (${bg}): using ${enabledFlashLoaders.length} loader(s) from project settings (SPIM auto-detect skipped).`);
     }
 
     const svdFileSetting = projSettings.svdFile.trim();
@@ -5286,7 +5317,6 @@ async function generateTasksAndLaunchAndMakefile(
           } else {
             writeProjectSettings(path.join(bgParentDir, bg), { ...projSettings, flashLoaders: [{ flm: bgSpimFlm.flm, start: bgSpimFlm.start, end: bgSpimFlm.end }] });
             enabledFlashLoaders.push(bgSpimFlm);
-            logInfo(`Extra flash loader auto-detected and saved to project settings (${bg}): ${bgSpimFlm.flm}`);
           }
         }
       }
@@ -6169,7 +6199,7 @@ function registerTreeEditCommands(
     const meta = readProjectMeta(buildGenDir);
     if (!meta) return;
 
-    type FO = { exclude?: true; xo?: true; rom?: { origin: string; length: string } };
+    type FO = { exclude?: true; xo?: true; ram?: true; rom?: { origin: string; length: string } };
     const fo: FO = { ...(meta.fileOptions?.[filePath] ?? {}) };
     const fileName = path.basename(filePath);
     const romRegions = ldRomRegions(buildGenDir, meta);
@@ -6180,6 +6210,7 @@ function registerTreeEditCommands(
     const cleaned: FO = {};
     if (result.exclude) cleaned.exclude = true;
     if (result.xo)     cleaned.xo = true;
+    if (result.ram)    cleaned.ram = true;
     if (result.rom)    cleaned.rom = result.rom;
 
     if (!meta.fileOptions) meta.fileOptions = {};
@@ -6190,6 +6221,10 @@ function registerTreeEditCommands(
     }
     if (!Object.keys(meta.fileOptions).length) delete meta.fileOptions;
 
+    if (meta.linkerScripts?.[0]) {
+      const ldPath = path.resolve(buildGenDir, meta.linkerScripts[0]);
+      try { patchLinkerScriptRam(ldPath, meta.fileOptions); } catch (e: any) { logWarn(`File settings RAM patch failed: ${e?.message ?? e}`); }
+    }
     persistMeta(buildGenDir, meta);
     tree.refresh();
   }));
@@ -6638,6 +6673,7 @@ class ProjectTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
             : new vscode.ThemeIcon('file-code');
           const tags: string[] = [];
           if (fo?.xo)  tags.push('xo');
+          if (fo?.ram) tags.push('ram');
           if (fo?.rom) tags.push('rom');
           if (tags.length) descParts.push(`[${tags.join(',')}]`);
         }

@@ -177,7 +177,7 @@ Hovering over the root node reveals:
 | Tree root (`.ht32vs`) | Rename Project File |
 | Sub-project node | Move Up, Move Down, Open Folder in Explorer, Remove Project, Add Group |
 | Group | Add New Files, Add Existing Files, Add Group (adds a sub-group under this group), Remove / Delete... |
-| File | File Settings (exclude / execute-only / ROM region), Remove / Delete... |
+| File | File Settings (exclude / execute-only / ROM region / execute from RAM), Remove / Delete... |
 | Linker file (`.ld`) | Remove / Delete... |
 
 <img src="media/12.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
@@ -756,6 +756,7 @@ Settings here are machine-wide and saved to VS Code User Settings.
 | Build Before Debug (F5) | When unchecked, F5 flashes and starts the debugger without rebuilding (default: checked) |
 | GCC Path | `arm-none-eabi-gcc` path (blank = auto-detect) |
 | OpenOCD Path | OpenOCD path (blank = use bundled OpenOCD) |
+| Verbose Log | Enable verbose debug logging in the HT32 output channel (for troubleshooting only) |
 
 <img src="media/15-5.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
