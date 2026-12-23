@@ -177,10 +177,11 @@ HT32 面板下方的**更新擴充功能**區塊提供兩個入口：
 | 樹狀根節點（`.ht32vs`） | 重新命名專案檔 |
 | 子專案節點 | 上移、下移、在檔案總管開啟資料夾、移除專案（從清單移除）、新增群組 |
 | 群組 | 新建檔案、加入現有檔案、新增群組（在此群組下新增子群組）、移除 / 刪除... |
-| 檔案 | 檔案設定...（排除編譯 / Execute-only / ROM region / Execute from RAM）、移除 / 刪除... |
+| 檔案 | 檔案設定...（排除編譯 / 僅執行 / ROM 區域 / 從 RAM 執行）、移除 / 刪除... |
 | Linker 檔案（`.ld`） | 移除 / 刪除... |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/12-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/12-1-t.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/12-2-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
 ---
 
 <br>

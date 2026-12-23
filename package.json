@@ -2,7 +2,7 @@
   "name": "ht32-vscode",
   "displayName": "Holtek HT32 VS Code Extension",
   "description": "Create, convert, and manage Holtek HT32 projects in VS Code. Supports Keil uVision (.uvprojx) and HT32-IDE (.project/.cproject) conversion, with build, flash, and debug support.",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "publisher": "holtek",
   "icon": "icons/ht32.png",
   "l10n": "./l10n",
@@ -277,7 +277,7 @@
       }
     ],
     "configuration": {
-      "title": "HT32 VS Code Extension (V0.4.0)",
+      "title": "HT32 VS Code Extension (V0.4.2)",
       "properties": {
         "ht32.internal.activeProjectFile": {
           "type": "string",
@@ -327,7 +327,7 @@
       "activitybar": [
         {
           "id": "ht32Assistant",
-          "title": "HT32 VS Code Extension (V0.4.0)",
+          "title": "HT32 VS Code Extension (V0.4.2)",
           "icon": "icons/ht32.svg"
         }
       ]

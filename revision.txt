@@ -2,6 +2,26 @@
 Holtek HT32 VS Code Extension — Revision History
 ================================================================================
 
+v0.4.2  (from v0.4.0)
+--------------------------------------------------------------------------------
+
+新功能
+- uv2make：Keil prebuilt library 自動替換（keil.lib → gnu.a）：
+  Convert uVision 時，`*_keil.lib` 自動在相同目錄尋找對應的 `*_gnu.a`；
+  找到時替換進 sources.list（由 refreshDerivedFiles 過濾至 LIBS 供 linker 連結），
+  找不到時仍加入 prebuiltWarnings 提示使用者；
+  同目錄重複掃描以 dirListingCache 快取，避免多個 lib 同目錄時重複 readdirSync
+- launch.json：postLaunchCommands / postAttachCommands 加入 `set step-mode on`：
+  GDB step-into 遇到 veneer（無 debug info 的跳板指令）時可穿透進入 RAM 執行的函式；
+  六條配置（pyOCD Debug/Attach、OpenOCD-HLM Debug/Attach、OpenOCD-external Debug/Attach）均已補上
+- l10n 多語系支援：
+  新增 l10n/ 目錄（bundle.l10n.zh-cn.json、bundle.l10n.zh-tw.json），
+  及 package.nls.json、package.nls.zh-cn.json、package.nls.zh-tw.json；
+  UI 字串（Execute from RAM 等）可依 VS Code 語言設定顯示繁體中文／簡體中文
+- README_SIMP.md：新增簡體中文使用手冊
+
+================================================================================
+
 v0.4.0  (from v0.3.6)
 --------------------------------------------------------------------------------
 

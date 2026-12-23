@@ -180,7 +180,8 @@ Hovering over the root node reveals:
 | File | File Settings (exclude / execute-only / ROM region / execute from RAM), Remove / Delete... |
 | Linker file (`.ld`) | Remove / Delete... |
 
-<img src="media/12.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="media/12-1.jpg" width="300" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
+<img src="media/12-2.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;"><br>
 ---
 
 <br>

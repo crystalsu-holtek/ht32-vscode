@@ -2254,6 +2254,7 @@ function extractProjectInfo(doc: any, projDir: string, fallbackName: string, bui
   const sources: string[] = [];
   const groups: Record<string, string[]> = {};
   const prebuiltWarnings: string[] = [];
+  const dirListingCache = new Map<string, string[]>();
 
   const toolsetName: string = first?.ToolsetName ?? '';
   const isArmGnu = toolsetName === 'ARM-GNU';
@@ -2289,6 +2290,26 @@ function extractProjectInfo(doc: any, projDir: string, fallbackName: string, bui
       // ★ 偵測 Keil 預編譯二進位（.o/.lib/.a）— GNU toolchain 無法使用
       const ext = path.extname(rel).toLowerCase();
       if (ext === '.o' || ext === '.lib' || ext === '.a') {
+        // xxxx_keil.lib → 自動尋找同目錄下的 xxxx_gnu.a
+        if (ext === '.lib' && /[-_]keil$/i.test(path.basename(rel, '.lib'))) {
+          const gnuBase   = path.basename(rel, '.lib').replace(/[-_]keil$/i, '_gnu');
+          const targetName = (gnuBase + '.a').toLowerCase();
+          const dir        = path.dirname(abs);
+          if (!dirListingCache.has(dir)) {
+            dirListingCache.set(dir, fs.existsSync(dir)
+              ? fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name)
+              : []);
+          }
+          const actualFile = dirListingCache.get(dir)!.find(f => f.toLowerCase() === targetName) ?? null;
+          if (actualFile) {
+            const gnuAbs = path.join(dir, actualFile);
+            const gnuRel = normalize(path.relative(projDir, gnuAbs));
+            logInfo(`Auto-substituted ${path.basename(rel)} → ${actualFile}`);
+            sources.push(gnuRel);
+            (groups[gName] ||= []).push(gnuRel);
+            continue;
+          }
+        }
         logWarn(`Prebuilt binary skipped (Keil-compiled, not usable by GNU toolchain): ${rel}`);
         prebuiltWarnings.push(abs);  // 存絕對路徑，供 DiagnosticCollection 使用
         continue;

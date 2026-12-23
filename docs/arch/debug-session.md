@@ -85,6 +85,7 @@ ELF 若含 `.extflash` section，GDB `load` 會把整段資料（可能 2MB+）�
 - **EXT flash 動態支援**：pyocd 內建不支援動態 FlashRegion 註冊；SPIM loader 必須在連線前從 DFP pack 解壓 FLM 並以 `FlashRegion` 掛入，只能靠 `will_connect` hook 實現。
 - **MCU 掉電偵測**：pyocd freerun 時不主動輪詢 SWD，MCU 掉電後 session 不自動終止。唯一可靠的方式是在 pyocd 內部掛 log handler，把 SWD transfer 失敗訊息寫出給 extension 監聽。
 - **FlashEraser IPSR=3 workaround**：特定 HT32 MCU（已知 HT32F72388）erase 後 option bytes 清除觸發 SYSRESETREQ → HardFault LOCKUP，pyocd 誤判為失敗。此行為是 MCU 硬體特性，只能在 pyocd 內部 monkey-patch `FlashEraser._chip_erase` 繞過，無法從外部修正。
+- **SW BP in RAM 修正**：Cortex-M0+（FPB v1）的 RAM 位址無 HW BP，pyocd 以 `0xBE00` 寫入 RAM 實作 SW BP。debug halt 期間若 WDT 未凍結，MCU 被 watchdog reset → CPU 繼續執行 → step/continue 跑飛；另外 startup `.data` 複製可能覆蓋掉已寫入的 `0xBE00`，resume 後 BP 失效。兩個根因各需一道修正，均只能在 pyocd 內部實作。
 
 **`pyocd_user.py` 重新產生時機：**
 
@@ -98,7 +99,7 @@ ELF 若含 `.extflash` section，GDB `load` 會把整段資料（可能 2MB+）�
   - erase_chip 時改由 Download task CLI 直接傳 `--erase=chip`，這是唯一有效的方式。
 - `pyocd_user.py`（extension 自動產生）：
   - `will_connect`：設定 RAM work area；有 loader → 解壓 FLM 並以 `FlashRegion` 動態註冊；無 loader → 移除 EXT flash region；並套用 FlashEraser monkey-patch（見下方說明）
-  - `did_connect`：設定 SWD 斷線偵測 log handler，將 "no ack / transfer fault / transfer error / probe error" 等警告寫入 `ht32_pyocd_cb096097.log`，供 extension 偵測 MCU 斷電
+  - `did_connect`：(1) 凍結 WDT（設 `CKCU_DBG_WDT_HALT`，見下方說明）；(2) 注入 SW BP re-arm patch（見下方說明）；(3) 設定 SWD 斷線偵測 log handler，將 "no ack / transfer fault / transfer error / probe error" 等警告寫入 `ht32_pyocd_cb096097.log`，供 extension 偵測 MCU 斷電
 
 **FlashEraser monkey-patch（`will_connect` 末段）：**
 
@@ -115,6 +116,49 @@ else:
 ```
 
 patch 在 `will_connect` 時注入（pyocd 每次連線都是新 process，不會跨連線累積）。
+
+**SW BP in RAM 修正（`did_connect` → `_patch_sw_bp`）：**
+
+Cortex-M0+（FPB v1）的 `can_support_address()` 對 `addr >= 0x20000000` 回傳 `False`，所有 RAM 位址的斷點只能用 SW BP（pyocd 在 RAM 寫入 `0xBE00` BKPT 指令）。此機制有兩個獨立的失效根因，`did_connect` 以兩道修正一次解決：
+
+**根因 1 — WDT 在 debug halt 期間繼續跑 → MCU watchdog reset**
+
+HT32 的 CKCU 有 `CKCU_DBG_WDT_HALT`（MCUDBGCR bit 3）：設定後 CPU halt 時 WDT 計時器自動凍結，debug 期間不會產生 watchdog reset。  
+pyocd 連線後不自動設此 bit，需在 `did_connect` 中手動寫入：
+
+```python
+_MCUDBGCR = 0x40088304
+_DBG_WDT_HALT = (1 << 3)
+val = target.read32(_MCUDBGCR)
+target.write32(_MCUDBGCR, val | _DBG_WDT_HALT)
+```
+
+**根因 2 — startup `.data` 複製覆蓋 `0xBE00` → resume 後 BP 失效**
+
+程式啟動時 `SystemInit` / startup 會把 `.data` section 從 Flash LMA 複製到 RAM VMA，途中會把 pyocd 先前寫入的 `0xBE00` 覆蓋成原始指令。GDB 在每次 continue 前確實會 re-send Z0（要求 pyocd 重設 BP），但 pyocd 的 BreakpointManager 只在 `_updated` 集合有變化時才重寫，若 BP 狀態未標 dirty 則不重寫 `0xBE00`。
+
+修法：monkey-patch `bp_core.resume`，在每次 CPU resume 前，對 `sw_bp._breakpoints` 中所有非當前 PC 的 RAM BP 強制補寫 `0xBE00`：
+
+```python
+orig_resume = bp_core.resume
+def _patched_resume(*args, **kw):
+    try:
+        pc = bp_core.read_core_register('pc') & ~1
+    except Exception:
+        pc = None
+    for addr in list(sw_bp._breakpoints):
+        if pc is not None and addr == pc:
+            continue          # 不動 CPU 目前停在的 BP（尚未 step-past）
+        if _is_ram(addr):
+            try:
+                target.write16(addr, 0xBE00)
+            except Exception as e:
+                LOG_P.warning("[pyocd_user] resume rearm 0x%08X: %s", addr, e)
+    orig_resume(*args, **kw)
+bp_core.resume = _patched_resume
+```
+
+> **Step（`vCont;s`）不另外 patch**：pyocd 的 step 路徑在 PRE_RUN flush 時會正確處理 step-past-BP（寫回原始指令、step、再寫 `0xBE00`），只要 WDT 不 reset 就不會跑飛，不需要額外干預。先前嘗試 patch step 反而造成 BreakpointManager 狀態不同步。
 
 **`WORK_AREA_SIZE` 計算邏輯（`pyocd_user.py` 的 `will_connect`）：**
 

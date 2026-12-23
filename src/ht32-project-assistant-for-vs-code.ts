@@ -322,12 +322,7 @@ class PostBuildPseudoterminal implements vscode.Pseudoterminal {
     const wsRoot     = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
     const resolvedCwd = this.cwd.replace(RESOLVE_WS_RE, wsRoot);
     this.writeEmitter.fire(`\x1b]7;${vscode.Uri.file(resolvedCwd).toString()}\x07`);
-    // Bare bat filename (no path qualifier) causes `cmd /c "xxx.bat args"` to fail on some
-    // Windows versions because Node.js wraps the whole argument in quotes. Prefix with .\
-    // to force current-directory resolution and avoid the ambiguous-quote parsing.
-    const command = process.platform === 'win32' && /^[^.\\/"][^\\/\s]*\.bat(?:\s|$)/i.test(this.command)
-      ? `.\\${this.command}`
-      : this.command;
+    const command = this.command;
     this.writeEmitter.fire(`\x1b[2m${command}\x1b[0m\r\n`);
     let done = false;
     const splitter = new LineSplitter((raw, end) => this.writeEmitter.fire(raw + end));
@@ -4400,7 +4395,8 @@ function findPacksForDevice(deviceName: string | undefined, extPath: string): st
 
 /**
  * Generate pyocd.yaml and pyocd_user.py in outDir.
- * pyocd_user.py is only generated when extLoaders with EXT SPIM FLMs are present.
+ * pyocd_user.py hooks: will_connect (RAM work area + EXT flash region + FlashEraser patch),
+ * did_connect (disconnect detection + WDT freeze + SW BP re-arm patch for RAM execute).
  * File must be pure ASCII (pyOCD reads it with system encoding on Windows).
  */
 function generatePyocdFiles(
@@ -4480,89 +4476,23 @@ function generatePyocdFiles(
     : '0x20000000';
   const sizeSource = ramAlgoSizeOverride?.trim() ? 'user override' : 'from Settings.ini';
   const startSource = ramAlgoStart?.trim() ? 'user override' : 'default';
-  const pyLines = [
-    '# coding: utf-8',
-    'import os, zipfile, tempfile, logging',
-    'from pyocd.core.memory_map import RamRegion, FlashRegion, RomRegion  # type: ignore',
-    'LOG = logging.getLogger(__name__)',
-    '',
-    `WORK_AREA_SIZE = ${workAreaHex}  # ${sizeSource}`,
-    `WORK_AREA_START = ${ramStartHex}  # ${startSource}`,
-    '',
-    '_flm_cache = {}',
-    '',
-    'def _add_ext_region(target, pack_path, flm_in_pack, start, size):',
-    '    key = (pack_path, flm_in_pack)',
-    '    if key not in _flm_cache or not os.path.exists(_flm_cache[key]):',
-    '        with zipfile.ZipFile(pack_path, "r") as zf:',
-    '            data = zf.read(flm_in_pack)',
-    '        fd, tmp = tempfile.mkstemp(suffix=".FLM", prefix="ht32_ext_")',
-    '        os.write(fd, data); os.close(fd)',
-    '        _flm_cache[key] = tmp',
-    '    flm_path = _flm_cache[key]',
-    '    for r in list(target.memory_map.regions):',
-    '        if r.start == start:',
-    '            target.memory_map.remove_region(r)',
-    '    region = FlashRegion(name="EXT_SPIM", start=start, length=size,',
-    '                         blocksize=0x1000, flm=flm_path)',
-    '    target.memory_map.add_region(region)',
-    '',
-    '',
-    'def did_connect(board):',
-    '    # HT32 disconnect detection: write to signal file on SWD error so extension detects MCU power loss',
-    '    try:',
-    `        _sig = "${signalFile.replace(/\\/g, '/')}"`,
-    '        class _DCFilter(logging.Filter):',
-    '            def filter(self, r):',
-    '                m = r.getMessage().lower()',
-    '                return any(x in m for x in ["no ack", "transfer fault", "transfer error", "probe error", "cannot step", "core not halted"])',
-    '        _h = logging.FileHandler(_sig, mode="a", encoding="utf-8")',
-    '        _h.setLevel(logging.WARNING)',
-    '        _h.addFilter(_DCFilter())',
-    '        logging.getLogger("pyocd").addHandler(_h)',
-    '    except Exception:',
-    '        pass',
-    '',
-    '',
-    'def will_connect(board):',
-    '    try:',
-    '        target = board.target',
-    '        for r in list(target.memory_map.regions):',
-    '            if r.type.name == "RAM":',
-    '                target.memory_map.remove_region(r)',
-    '                break',
-    '        target.memory_map.add_region(RamRegion(name="RAM_WORK", start=WORK_AREA_START, length=WORK_AREA_SIZE))',
-    ...entries,
-    '    except Exception as e:',
-    '        LOG.error("[pyocd_user] will_connect failed: %s", e)',
-    '        raise',
-    '',
-    '    # Some HT32 MCUs trigger a system reset after FMC mass erase (option bytes cleared ->',
-    '    # security subsystem issues SYSRESETREQ). CPU reboots into erased flash (0xFF) ->',
-    '    # HardFault -> LOCKUP. pyocd sees IPSR=3 and reports failure, but the erase succeeded.',
-    '    # Catch only IPSR=3 and issue reset_and_halt() to leave MCU in a clean state.',
-    '    try:',
-    '        from pyocd.flash import eraser as _eraser_mod',
-    '        _orig_chip_erase = _eraser_mod.FlashEraser._chip_erase',
-    '',
-    '        def _chip_erase_ht32(self, *args, **kwargs):',
-    '            try:',
-    '                _orig_chip_erase(self, *args, **kwargs)',
-    '            except Exception as e:',
-    '                if "IPSR=3" in str(e):',
-    '                    try:',
-    '                        self._session.target.reset_and_halt()',
-    '                    except Exception:',
-    '                        pass',
-    '                else:',
-    '                    raise',
-    '',
-    '        _eraser_mod.FlashEraser._chip_erase = _chip_erase_ht32',
-    '    except Exception as e:',
-    '        LOG.warning("[pyocd_user] Failed to patch FlashEraser: %s", e)',
-    '',
-  ];
-  fs.writeFileSync(path.join(outDir, 'pyocd_user.py'), pyLines.join('\n'), 'utf8');
+  const extLoaderBlock = entries.length ? entries.join('\n') + '\n' : '';
+  const tmplPath = path.join(__dirname, '..', 'templates', 'pyocd_user.py.tmpl');
+  let pyTmpl: string;
+  try {
+    pyTmpl = fs.readFileSync(tmplPath, 'utf8');
+  } catch {
+    throw new Error('HT32 擴充功能安裝不完整 — 缺少 templates/pyocd_user.py.tmpl，請重新安裝擴充功能。');
+  }
+  const sigFileSlash = signalFile.replace(/\\/g, '/');
+  const pyContent = pyTmpl
+    .replace('{{WORK_AREA_SIZE}}',      () => workAreaHex)
+    .replace('{{WORK_AREA_SIZE_SRC}}',  () => sizeSource)
+    .replace('{{WORK_AREA_START}}',     () => ramStartHex)
+    .replace('{{WORK_AREA_START_SRC}}', () => startSource)
+    .replace('{{SIGNAL_FILE}}',         () => sigFileSlash)
+    .replace('{{EXT_LOADER_ENTRIES}}',  () => extLoaderBlock);
+  fs.writeFileSync(path.join(outDir, 'pyocd_user.py'), pyContent, 'utf8');
   return signalFile;
 }
 
@@ -4725,7 +4655,7 @@ function buildPyocdServerConfigs(params: {
     runToEntryPoint:      'main',
     loadFiles:            [],
     preLaunchCommands:    preConnectCmds,
-    postLaunchCommands:   ['monitor reset halt', 'monitor arm semihosting enable'],
+    postLaunchCommands:   ['set step-mode on', 'monitor reset halt', 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt'],
     preLaunchTask: debugBuildTask,
   };
@@ -4740,7 +4670,7 @@ function buildPyocdServerConfigs(params: {
     request: 'attach',
     ...attachBase,
     preAttachCommands:  preConnectCmds,
-    postAttachCommands: ['monitor halt', 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -4813,7 +4743,7 @@ function buildOpenocdServerConfigs(params: {
     ],
     loadFiles:          [],
     preLaunchCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postLaunchCommands: ['monitor reset halt', 'monitor arm semihosting enable'],
+    postLaunchCommands: ['set step-mode on', 'monitor reset halt', 'monitor arm semihosting enable'],
     preLaunchTask: debugBuildTask,
   };
 
@@ -4829,7 +4759,7 @@ function buildOpenocdServerConfigs(params: {
       `echo ${OCD_READY_SENTINEL}`,
     ],
     preAttachCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postAttachCommands: ['monitor halt', 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -5442,6 +5372,7 @@ async function generateTasksAndLaunchAndMakefile(
           'set remotetimeout 300'
         ],
         postLaunchCommands: [
+          'set step-mode on',
           'monitor reset halt',
           'monitor arm semihosting enable',
         ],
@@ -5467,6 +5398,7 @@ async function generateTasksAndLaunchAndMakefile(
           'set remotetimeout 300'
         ],
         postAttachCommands: [
+          'set step-mode on',
           'monitor halt',
           'monitor arm semihosting enable',
         ],
