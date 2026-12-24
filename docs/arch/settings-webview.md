@@ -52,6 +52,8 @@ Settings Webview 的每個選項儲存在 `project.settings.json`，儲存後透
 | dfpPath | — | ✅ SVD 自動查找的 search path | 不影響 pyocd `--pack`（一律用 bundled） |
 | outputName | ✅ ELF 路徑（effectiveTargetName） | ✅ executable 欄位 | |
 | postBuildCmd | ✅ Post-Build task（.bat 自動加 cmd /c） | — | |
+| dbgCtrlEnable | — | ✅ postLaunchCommands / postAttachCommands（有條件插入 `monitor write32` / `mww`）| 總開關；未勾選時不寫入暫存器，預設 **true** |
+| dbgCtrlBits | — | ✅ 由 `conf/dbg-ctrl.ini` 動態決定 key / bit / addr | `Record<string, boolean>`；key 對應 INI 中的位元名稱（如 `wdt`、`slp`）；預設 `{ wdt: true }` |
 
 ---
 

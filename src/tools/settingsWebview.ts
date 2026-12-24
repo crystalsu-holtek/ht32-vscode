@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { semverCmp } from './utils';
+import { getDbgCtrlMap, lookupDbgCtrl, DbgCtrlDef } from './dbgCtrlConfig';
 
 export interface FlashLoaderEntry {
   flm:      string;   // FLM basename e.g. "HT32F493x5_EXT_TYPE2_REAMP0_GENERAL.FLM"
@@ -56,6 +57,8 @@ export type ProjectSettings = {
   ramAlgoStart?: string;  // override RAM start address for flash algorithm (empty = auto)
   ramAlgoSize?:  string;  // override RAM size for flash algorithm (empty = auto)
   verifyFlash?:  boolean; // verify flash after write (openocd: ht_flags verify; pyocd: not supported)
+  dbgCtrlEnable?: boolean;              // master switch — write debug control register(s) on connect
+  dbgCtrlBits?: Record<string, boolean>; // per-bit enable map; keys from conf/dbg-ctrl.ini (e.g. wdt/slp/…)
   // Read-only conversion metadata (written by convert/create, not user-editable via webview)
   mcu?:         string;   // e.g. "cortex-m0" / "cortex-m4"
   targetName?:  string;   // project/target name (used for ELF filename)
@@ -93,6 +96,8 @@ const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   eraseMode:            'erase_sector',
   resetAfterDownload:   true,
   verifyFlash:          false,
+  dbgCtrlEnable: true,
+  dbgCtrlBits:   { wdt: true },
   serverType:           'pyocd',
   openocdDebugLevel: 1,
   smartFlash:        false,
@@ -549,7 +554,7 @@ export function openSettingsPanel(
 
   _openocdAvailable = fs.existsSync(openocdRoot);
   panel.webview.html = buildHtml(
-    machineSettings, bgDirs, projectSettingsByBg, availableFlms, autoLoadersByBg, projectNamesByBg, flmAddrMap, targetNamesByBg, linkerScriptsByBg, detectedGccPath, ramAlgoAutoByBg
+    machineSettings, bgDirs, projectSettingsByBg, availableFlms, autoLoadersByBg, projectNamesByBg, flmAddrMap, targetNamesByBg, linkerScriptsByBg, detectedGccPath, ramAlgoAutoByBg, extensionPath
   );
 
   panel.webview.onDidReceiveMessage(async (msg) => {
@@ -741,7 +746,8 @@ function buildHtml(
   targetNamesByBg:   Record<string, string> = {},
   linkerScriptsByBg: Record<string, string[]> = {},
   detectedGccPath?: string,
-  ramAlgoAutoByBg?: Record<string, { start: string; size: string }>
+  ramAlgoAutoByBg?: Record<string, { start: string; size: string }>,
+  extensionPath: string = ''
 ): string {
   const flmsJson    = escScript(JSON.stringify(availableFlms));
   const addrMapJson = escScript(JSON.stringify(flmAddrMap));
@@ -751,6 +757,8 @@ function buildHtml(
   const commonSection = buildCommonSection(machine, detectedGccPath);
 
   const isSingleProject = bgDirs.length === 1;
+
+  const dbgCtrlMap = extensionPath ? getDbgCtrlMap(extensionPath, vscode.env.language) : new Map();
 
   const projSectionHtmls = bgDirs.length > 0
     ? bgDirs.map((bg, i) => buildProjectSection(
@@ -763,11 +771,12 @@ function buildHtml(
         targetNamesByBg[bg.name]  ?? '',
         linkerScriptsByBg[bg.name] ?? DEFAULT_LINKER_SCRIPTS,
         isSingleProject ? commonSection : null,
-        ramAlgoAutoByBg?.[bg.name]
+        ramAlgoAutoByBg?.[bg.name],
+        lookupDbgCtrl(dbgCtrlMap, projectSettingsByBg[bg.name]?.deviceName ?? '')
       ))
     : null;
 
-  const esc2 = (s: string) => s.replace(/'/g, "\\'");
+
   const projSelector = (!isSingleProject && projSectionHtmls) ? `
 <div class="tab-bar" style="margin-bottom:0">
   ${bgDirs.map((bg, i) => `<button class="tab-btn${i === 0 ? ' active' : ''}" id="projSelBtn-${esc(bg.name)}" onclick="switchProject('${esc2(bg.name)}')">${esc(projectNamesByBg[bg.name] ?? bg.name)}</button>`).join('')}
@@ -782,7 +791,7 @@ function buildHtml(
           ).join('\n'))
     : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground);margin:8px 0 16px">
   ${vscode.l10n.t('No converted project found in the workspace. Convert a .uvprojx/.uvmpw first, then reopen this panel.')}
-</p>` + buildProjectSection('', '', '', DEFAULT_PROJECT_SETTINGS, [], availableFlms, '', [], null);
+</p>` + buildProjectSection('', '', '', DEFAULT_PROJECT_SETTINGS, [], availableFlms, '', [], null, undefined, lookupDbgCtrl(dbgCtrlMap, ''));
 
   const saveCancelBar = (isTop: boolean) => `
 <div class="${isTop ? 'sticky-bar' : 'footer-bar'}">
@@ -1257,6 +1266,15 @@ function collectProjectSettings(bgName) {
     includePaths:  collectIncPaths(bgName),
     cDefs:         collectDefs(bgName, 'c'),
     aDefs:         collectDefs(bgName, 'a'),
+    dbgCtrlEnable: !!(document.getElementById(p + 'dbgCtrlEnable') && document.getElementById(p + 'dbgCtrlEnable').checked),
+    dbgCtrlBits: (function() {
+      var bits = {};
+      var prefix = p + 'dbgCtrlBit_';
+      document.querySelectorAll('[id^="' + prefix + '"]').forEach(function(el) {
+        bits[el.id.slice(prefix.length)] = el.checked;
+      });
+      return bits;
+    })(),
   };
 }
 
@@ -1329,6 +1347,13 @@ function onServerTypeChange(bgName) {
   var listEl = document.getElementById(p + 'adapterListResult');
   if (listEl) { listEl.style.display = 'none'; listEl.innerHTML = ''; }
   triggerScan(bgName, false);
+}
+function onDbgCtrlEnableChange(bgName) {
+  var p = bgName ? bgName + '__' : '';
+  var master = document.getElementById(p + 'dbgCtrlEnable');
+  var opts   = document.getElementById(p + 'dbgCtrlOptions');
+  if (opts) { opts.style.opacity = (master && master.checked) ? '' : '0.4'; opts.style.pointerEvents = (master && master.checked) ? '' : 'none'; }
+  setDirty();
 }
 function updateJlinkOcdWarning(bgName) {
   var p = bgName ? bgName + '__' : '';
@@ -1561,7 +1586,8 @@ function buildProjectSection(
   defaultTargetName: string = '',
   linkerScripts: string[] = DEFAULT_LINKER_SCRIPTS,
   commonHtml: string | null = null,
-  ramAlgoAuto?: { start: string; size: string }
+  ramAlgoAuto?: { start: string; size: string },
+  dbgCtrlDef?: DbgCtrlDef
 ): string {
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const p   = bgName ? bgName + '__' : '';
@@ -1761,6 +1787,28 @@ ${autoLoaders.length > 0 ? `
 </div>
 ` : `<p class="hint" style="color:var(--vscode-inputValidation-warningForeground)">${vscode.l10n.t('No SPIM flash loaders found in DFP. SPIM extra loaders are unavailable for this device.')}</p>`}
 </div>
+
+${(() => {
+  const def = dbgCtrlDef;
+  if (!def) { return ''; }
+  const bits = s.dbgCtrlBits ?? {};
+  const regTitles = def.regs.map(r => `${r.name} = 0x${r.addr.toString(16).toUpperCase()}`).join(', ');
+  const bitRows = def.regs.flatMap(r => r.bits).map(([key, bit]) => `
+<div class="row" style="margin-bottom:2px">
+  <label class="checkbox-label"><input type="checkbox" id="${id('dbgCtrlBit_' + key)}" ${bits[key] ? 'checked' : ''}> ${esc(bit.label)}</label>
+  ${bit.hint ? `<p class="hint" style="margin:1px 0 4px 20px">${esc(bit.hint)}</p>` : ''}
+</div>`).join('');
+  return `
+<div class="settings-group">
+<h2>${vscode.l10n.t('MCU Debug Control Register')} (${esc(regTitles)})</h2>
+<div class="row" style="margin-bottom:6px">
+  <label class="checkbox-label"><input type="checkbox" id="${id('dbgCtrlEnable')}" ${s.dbgCtrlEnable ? 'checked' : ''} onchange="onDbgCtrlEnableChange('${esc2(bgName || '')}')"> ${vscode.l10n.t('Configure MCU Debug Control Register')}</label>
+  <p class="hint" style="margin:2px 0 0 20px">${vscode.l10n.t('Write debug control register(s) on connect. When unchecked, the registers are not touched.')}</p>
+</div>
+<div id="${id('dbgCtrlOptions')}" style="${s.dbgCtrlEnable ? '' : 'opacity:0.4;pointer-events:none'}">${bitRows}
+</div>
+</div>`;
+})()}
 
 </div><!-- /tab_debugger -->
 
@@ -1992,6 +2040,7 @@ function loaderRowHtml(l: FlashLoaderEntry, availableFlms: string[], _prefix: st
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
+function esc2(s: string): string { return s.replace(/'/g, "\\'"); }
 function escScript(s: string): string {
   return s.replace(/<\/script>/gi, '<\\/script>');
 }

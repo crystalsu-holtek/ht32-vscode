@@ -13,6 +13,7 @@ import { generateMakefile, buildProjectMeta, generateLinkerScript, patchStartupF
 import { StackAnalysisProvider, StackAnalysisTrackerFactory } from './tools/stackAnalysisProvider';
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList, pathEq } from './tools/utils';
 import { syncAfterBuildBats } from './tools/afterbuildSync';
+import { getDbgCtrlMap, lookupDbgCtrl, buildDbgCtrlCmds, DbgCtrlWriteCmd } from './tools/dbgCtrlConfig';
 import { writeCodeWorkspace } from './tools/codeWorkspace';
 import { ht32CppToolsProvider } from './tools/cpptoolsProvider';
 import * as https from 'https';
@@ -4396,7 +4397,7 @@ function findPacksForDevice(deviceName: string | undefined, extPath: string): st
 /**
  * Generate pyocd.yaml and pyocd_user.py in outDir.
  * pyocd_user.py hooks: will_connect (RAM work area + EXT flash region + FlashEraser patch),
- * did_connect (disconnect detection + WDT freeze + SW BP re-arm patch for RAM execute).
+ * did_connect (disconnect detection + MCUDBGCR write + SW BP re-arm patch for RAM execute).
  * File must be pure ASCII (pyOCD reads it with system encoding on Windows).
  */
 function generatePyocdFiles(
@@ -4611,10 +4612,11 @@ function buildPyocdServerConfigs(params: {
   debugBuildTask:   string;
   cwd:              string;
   signalFile:       string;              // per-project signal file path; read by extension on session start
+  dbgCtrlCmds?:     DbgCtrlWriteCmd[];
 }): [object, object] {
   const { configName, attachName, bgExecutable, bgTargetId, bgSvdEntry,
           packPaths, pyocdYamlRef, adapterSerial, adapterSpeed,
-          debugLevel, gdbPath, serverpath, debugBuildTask, cwd, signalFile } = params;
+          debugLevel, gdbPath, serverpath, debugBuildTask, cwd, signalFile, dbgCtrlCmds } = params;
   const serverArgs: string[] = ['-t', bgTargetId];
   for (const p of packPaths) { serverArgs.push('--pack', p); }
   if (pyocdYamlRef) { serverArgs.push('--config', pyocdYamlRef); }
@@ -4647,6 +4649,8 @@ function buildPyocdServerConfigs(params: {
   };
 
   const preConnectCmds = ['set mem inaccessible-by-default off', 'set remotetimeout 300'];
+  const write32Cmds = (dbgCtrlCmds ?? []).map(c =>
+    `monitor write32 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
 
   const debugConfig = {
     name:    configName,
@@ -4655,7 +4659,7 @@ function buildPyocdServerConfigs(params: {
     runToEntryPoint:      'main',
     loadFiles:            [],
     preLaunchCommands:    preConnectCmds,
-    postLaunchCommands:   ['set step-mode on', 'monitor reset halt', 'monitor arm semihosting enable'],
+    postLaunchCommands:   ['set step-mode on', 'monitor reset halt', ...write32Cmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt'],
     preLaunchTask: debugBuildTask,
   };
@@ -4670,7 +4674,7 @@ function buildPyocdServerConfigs(params: {
     request: 'attach',
     ...attachBase,
     preAttachCommands:  preConnectCmds,
-    postAttachCommands: ['set step-mode on', 'monitor halt', 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', ...write32Cmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -4699,13 +4703,16 @@ function buildOpenocdServerConfigs(params: {
   debugBuildTask:  string;
   rtos?:           string;
   cwd:             string;
+  dbgCtrlCmds?:    DbgCtrlWriteCmd[];
 }): [object, object] {
   const { configName, attachName, bgExecutable, bgDeviceFinal, bgSvdEntry,
           bgConfigFiles, bgPreConfigCmds, bgServerArgs, openocdExe, gdbPath,
-          debugBuildTask, rtos, cwd } = params;
+          debugBuildTask, rtos, cwd, dbgCtrlCmds } = params;
 
   const adapterCmds = bgPreConfigCmds.filter(c => c.startsWith('adapter '));
   const hlmCmds     = bgPreConfigCmds.filter(c => !c.startsWith('adapter '));
+  const mwwCmds = (dbgCtrlCmds ?? []).map(c =>
+    `monitor mww 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
 
   const resetCmds = ['reset_config srst_only srst_push_pull srst_nogate'];
 
@@ -4743,7 +4750,7 @@ function buildOpenocdServerConfigs(params: {
     ],
     loadFiles:          [],
     preLaunchCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postLaunchCommands: ['set step-mode on', 'monitor reset halt', 'monitor arm semihosting enable'],
+    postLaunchCommands: ['set step-mode on', 'monitor reset halt', ...mwwCmds, 'monitor arm semihosting enable'],
     preLaunchTask: debugBuildTask,
   };
 
@@ -4759,7 +4766,7 @@ function buildOpenocdServerConfigs(params: {
       `echo ${OCD_READY_SENTINEL}`,
     ],
     preAttachCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postAttachCommands: ['set step-mode on', 'monitor halt', 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', ...mwwCmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -5305,6 +5312,21 @@ async function generateTasksAndLaunchAndMakefile(
       ? (bgRel === '' ? `\${workspaceFolder}/${bg}/pyocd.yaml` : `\${workspaceFolder}/${bgRel}/${bg}/pyocd.yaml`)
       : undefined;
 
+    const dbgCtrlCmds: DbgCtrlWriteCmd[] | undefined = projSettings.dbgCtrlEnable
+      ? (() => {
+          const def = lookupDbgCtrl(getDbgCtrlMap(extensionPath, vscode.env.language), bgDeviceFinal);
+          if (!def) { return []; }
+          const enabled = new Set(
+            Object.entries(projSettings.dbgCtrlBits ?? {})
+              .filter(([, v]) => v)
+              .map(([k]) => k)
+          );
+          return buildDbgCtrlCmds(def, enabled);
+        })()
+      : undefined;
+    const mwwCmd = (dbgCtrlCmds ?? []).map(c =>
+      `monitor mww 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
+
     if (projSettings.serverType === 'pyocd') {
       // pyOCD branch — cortex-debug manages pyocd-gdbserver lifecycle
       const { size: waSz } = resolveRamWorkArea(bgDevice, extensionPath);
@@ -5326,6 +5348,7 @@ async function generateTasksAndLaunchAndMakefile(
         debugBuildTask: debugPreLaunchLabel(bg),
         cwd:            bgCwdOf(bg),
         signalFile,
+        dbgCtrlCmds,
       });
       configurations.push(debugCfg, attachCfg);
     } else if (projSettings.serverType === 'openocd') {
@@ -5343,6 +5366,7 @@ async function generateTasksAndLaunchAndMakefile(
         debugBuildTask: debugPreLaunchLabel(bg),
         rtos:           bgRtos,
         cwd:            bgCwdOf(bg),
+        dbgCtrlCmds,
       });
       configurations.push(debugCfg, attachCfg);
     } else if (projSettings.serverType === 'external') {
@@ -5374,6 +5398,7 @@ async function generateTasksAndLaunchAndMakefile(
         postLaunchCommands: [
           'set step-mode on',
           'monitor reset halt',
+          ...mwwCmd,
           'monitor arm semihosting enable',
         ],
         preLaunchTask:  debugPreLaunchLabel(bg),
@@ -5400,6 +5425,7 @@ async function generateTasksAndLaunchAndMakefile(
         postAttachCommands: [
           'set step-mode on',
           'monitor halt',
+          ...mwwCmd,
           'monitor arm semihosting enable',
         ],
         overrideResetCommands: [
@@ -5430,6 +5456,7 @@ async function generateTasksAndLaunchAndMakefile(
         debugBuildTask: debugPreLaunchLabel(bg),
         rtos:           bgRtos,
         cwd:            bgCwdOf(bg),
+        dbgCtrlCmds,
       });
       configurations.push(debugCfg, attachCfg);
     }

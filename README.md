@@ -716,7 +716,7 @@ Open via the **[Settings]** button in the HT32 toolbar. The panel has four tabs.
 | DFP Path | Custom DFP path for SVD auto-detection |
 | SVD File | Peripheral register SVD file (blank = auto-detect) |
 
-<img src="media/16.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="media/16-1jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 #### Flash Loaders
 
@@ -729,9 +729,24 @@ Open via the **[Settings]** button in the HT32 toolbar. The panel has four tabs.
 | RAM for Algorithm | Override the RAM address and size used by the flash programming algorithm; leave blank to use device defaults |
 | Extra Loader | Add extra flash loaders (e.g. SPI Flash) |
 
-<img src="media/17.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="media/16-2.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > When using J-Link with OpenOCD on Windows, the WinUSB driver is required. After switching, SEGGER tools (Keil, J-Flash) will no longer recognize J-Link; reinstall SEGGER J-Link Software to restore. pyOCD works with the original factory driver — no driver changes needed.
+
+#### MCU Debug Control Register
+
+HT32 MCUs have a debug control register that controls peripheral behavior when the CPU is halted at a breakpoint. The options shown below are for the standard series; different series have different options.
+
+| Setting | Description |
+|---------|-------------|
+| **Configure MCU Debug Control Register** | Master switch. When checked, the register is written on every debug connect. When unchecked, the register is not touched (equivalent to Keil DebugSupport.ini default `if(0)`). Default: **on** |
+| WDT Debug Mode Enable (DBWDT) | Freeze the WDT counter while the CPU is halted. Prevents watchdog resets during breakpoint debugging. **Recommended when using software breakpoints in RAM.** Default: **on** |
+| Debug Sleep Mode (DBSLP) | Keep LDO/FCLK/HCLK active in Sleep mode during debug halt |
+| Debug Deep-Sleep Mode 1 (DBDSLP1) | Keep LDO/FCLK/HCLK active in Deep-Sleep 1 mode during debug halt |
+| Debug Deep-Sleep Mode 2 (DBDSLP2) | Keep LDO/FCLK/HCLK active in Deep-Sleep 2 mode during debug halt |
+| Debug Power-Down Mode (DBPD) | Keep LDO/FCLK/HCLK active in Power-Down mode during debug halt |
+
+<img src="media/16-3.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 

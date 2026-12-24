@@ -99,7 +99,7 @@ ELF 若含 `.extflash` section，GDB `load` 會把整段資料（可能 2MB+）�
   - erase_chip 時改由 Download task CLI 直接傳 `--erase=chip`，這是唯一有效的方式。
 - `pyocd_user.py`（extension 自動產生）：
   - `will_connect`：設定 RAM work area；有 loader → 解壓 FLM 並以 `FlashRegion` 動態註冊；無 loader → 移除 EXT flash region；並套用 Flash.erase_all monkey-patch（見下方說明）
-  - `did_connect`：(1) 凍結 WDT（設 `CKCU_DBG_WDT_HALT`，見下方說明）；(2) 注入 SW BP re-arm patch（見下方說明）；(3) 設定 SWD 斷線偵測 log handler，將 "no ack / transfer fault / transfer error / probe error" 等警告寫入 `ht32_pyocd_cb096097.log`，供 extension 偵測 MCU 斷電
+  - `did_connect`：(1) 注入 SW BP re-arm patch（見下方說明）；(2) 設定 SWD 斷線偵測 log handler，將 "no ack / transfer fault / transfer error / probe error" 等警告寫入 `ht32_pyocd_cb096097.log`，供 extension 偵測 MCU 斷電。**MCUDBGCR 寫入已移至 `postLaunchCommands`，由使用者在 HT32 Settings → Debugger 分頁設定（見下方說明）。**
 
 **Flash.erase_all monkey-patch（`will_connect` 末段）：**
 
@@ -123,14 +123,21 @@ raise  # genuine error: wrong IPSR, read32 failed, or erase incomplete
 
 patch 在 `will_connect` 時注入（pyocd 每次連線都是新 process，不會跨連線累積）。
 
-**SW BP in RAM 修正（`did_connect` → `_patch_sw_bp`）：**
+**SW BP in RAM 修正（`did_connect` → `_patch_sw_bp` + `postLaunchCommands` MCUDBGCR 寫入）：**
 
-Cortex-M0+（FPB v1）的 `can_support_address()` 對 `addr >= 0x20000000` 回傳 `False`，所有 RAM 位址的斷點只能用 SW BP（pyocd 在 RAM 寫入 `0xBE00` BKPT 指令）。此機制有兩個獨立的失效根因，`did_connect` 以兩道修正一次解決：
+Cortex-M0+（FPB v1）的 `can_support_address()` 對 `addr >= 0x20000000` 回傳 `False`，所有 RAM 位址的斷點只能用 SW BP（pyocd 在 RAM 寫入 `0xBE00` BKPT 指令）。此機制有兩個獨立的失效根因：
 
 **根因 1 — WDT 在 debug halt 期間繼續跑 → MCU watchdog reset**
 
-HT32 的 CKCU 有 `CKCU_DBG_WDT_HALT`（MCUDBGCR bit 3）：設定後 CPU halt 時 WDT 計時器自動凍結，debug 期間不會產生 watchdog reset。  
-pyocd 連線後不自動設此 bit，需在 `did_connect` 中手動寫入：
+HT32 的 CKCU 有 `CKCU_DBG_WDT_HALT`（MCUDBGCR = `0x40088304` bit 3）：設定後 CPU halt 時 WDT 計時器自動凍結，debug 期間不會產生 watchdog reset。  
+此 bit 由使用者在 **HT32 Settings → Debugger → MCU Debug Control Register** 設定後，extension 在 `postLaunchCommands` / `postAttachCommands` 插入對應命令：
+
+- pyOCD：`monitor write32 0x40088304 0x<mask>`
+- OpenOCD / external：`monitor mww 0x40088304 0x<mask>`
+
+mask 由各 bit 選項 OR 合成後以 8 位 hex 輸出。**`dbgCtrlEnable` 預設 true、`dbgCtrlWdt` 預設 true**，使用者可在 Settings 分頁調整；未啟用時 `launch.json` 不插入任何 MCUDBGCR 命令（等同 Keil DebugSupport.ini 預設的 `if(0)`）。
+
+等效的 pyocd_user.py 寫法（已移除，僅供參考）：
 
 ```python
 _MCUDBGCR = 0x40088304
@@ -482,7 +489,7 @@ Settings Webview → Debugger → **Debug Level**（`openocdDebugLevel`，1–4�
 |------|-------|---------|----------|
 | preLaunchTask | Build & Download → pyocd flash | Build & Download → Kill + openocd program | Build & Download → Build + Download + OpenOCD-keep |
 | GDB load | `loadFiles:[]`，不 load | `loadFiles:[]`，不 load | `loadFiles:[]`，不 load |
-| postLaunchCommands | `monitor reset halt` + semihosting | `monitor reset halt` + semihosting | `monitor reset halt` + semihosting |
+| postLaunchCommands | `monitor reset halt` + [MCUDBGCR write] + semihosting | `monitor reset halt` + [MCUDBGCR write] + semihosting | `monitor reset halt` + [MCUDBGCR write] + semihosting |
 | runToEntryPoint | main | main | main |
 | GDB server 管理 | cortex-debug 管理 pyocd-gdbserver | cortex-debug 管理 OpenOCD | isBackground task 啟動 OpenOCD（GDB 連 localhost:3333）|
 
@@ -491,7 +498,7 @@ Settings Webview → Debugger → **Debug Level**（`openocdDebugLevel`，1–4�
 | 項目 | pyocd | openocd | external |
 |------|-------|---------|----------|
 | preLaunchTask | 無 | 無（cortex-debug 啟動新 OpenOCD）| Kill OpenOCD → OpenOCD-keep 背景 |
-| postAttachCommands | `monitor halt` + semihosting | `monitor halt` + semihosting | `monitor halt` + semihosting |
+| postAttachCommands | `monitor halt` + [MCUDBGCR write] + semihosting | `monitor halt` + [MCUDBGCR write] + semihosting | `monitor halt` + [MCUDBGCR write] + semihosting |
 | overrideResetCommands | `monitor reset halt`, `tbreak *main` | `monitor reset halt`, `tbreak *main` | `monitor reset halt`, `tbreak *main`, `continue` |
 | overrideRestartCommands | —（與 reset 相同）| —（與 reset 相同）| `monitor reset halt`, `tbreak *main`, `continue` |
 

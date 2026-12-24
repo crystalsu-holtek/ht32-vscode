@@ -6,6 +6,25 @@ v0.4.2  (from v0.4.0)
 --------------------------------------------------------------------------------
 
 新功能
+- HT32 Settings → Debugger：新增「MCU Debug Control Register」設定群組：
+  總開關 `dbgCtrlEnable`（預設勾選）+ 6 個子選項（DBWDT/DBSLP/DBDSLP1/DBDSLP2/DBPD/WWDT_PAUSE）；
+  `dbgCtrlWdt` 預設勾選（凍結 WDT），其餘預設關閉；
+  啟用後 `Generate Build & Debug Config` 在 `postLaunchCommands` / `postAttachCommands` 插入
+  `monitor write32`（pyOCD）或 `monitor mww`（OpenOCD / external）寫入對應 mask，
+  等同 Keil DebugSupport.ini 的 `_WDWORD(0x40088304, ...)` 功能；未啟用時不寫入暫存器。
+  支援三條 server 路徑：pyocd、openocd、external。
+- `conf/dbg-ctrl.ini`：新增 MCU debug control register 設定檔，以最長前綴匹配查找 MCU 型號：
+  `[default]` = 標準系列 MCUDBGCR（0x40088304，bit 0/1/2/3/14）；
+  `[HT32F490]`/`[HT32F493]` = DEBUG_CTRL（0xE0042004，bit 0/1/2/8/9）；
+  `[HT32F491]` = 兩個 register：0xE0042004（bit 0/1/2）+ 0xE0042008（bit 11/12）；
+  各 bit 附帶 description；所有暫存器均為 POR-only reset，extension 寫入純 mask（其餘 bit 寫 0）。
+- `src/tools/dbgCtrlConfig.ts`：parser + lookup（`getDbgCtrlMap`/`lookupDbgCtrl`/`buildDbgCtrlCmds`）；
+  mask 計算與 write 命令生成改為 config-driven，硬碼 0x40088304 完全移除。
+- pyocd_user.py：SW BP in RAM 修正（Cortex-M0+ FPB v1）：
+  `did_connect` 注入 `_patch_sw_bp`，monkey-patch `bp_core.resume`，
+  在每次 resume 前對所有 RAM 位址斷點強制補寫 `0xBE00`，
+  防止 startup `.data` 複製覆蓋 BP → resume 後斷點失效；
+  WDT 凍結已改由 `postLaunchCommands` MCUDBGCR 寫入處理。
 - uv2make：Keil prebuilt library 自動替換（keil.lib → gnu.a）：
   Convert uVision 時，`*_keil.lib` 自動在相同目錄尋找對應的 `*_gnu.a`；
   找到時替換進 sources.list（由 refreshDerivedFiles 過濾至 LIBS 供 linker 連結），

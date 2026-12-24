@@ -702,7 +702,7 @@ int main(void) {
 | 額外 LDFLAGS | 直接傳給連結器的附加旗標。常見用途：`-Wl,--wrap=FunctionName`（攔截並替換特定函式）、`-Wl,--defsym=__heap_size=0x400`（覆蓋連結器符號值）。完整選項請參考 [GNU ld manual](https://sourceware.org/binutils/docs/ld/)。 |
 | Linker Script | 連結腳本路徑（相對於 build 目錄） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-3.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/15-3-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
@@ -722,7 +722,7 @@ int main(void) {
 | DFP 路徑 | 自訂 DFP 路徑 |
 | SVD 檔案 | 周邊暫存器 SVD 檔案（空白 = 自動偵測） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16-1-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 #### Flash Loaders
 
@@ -735,9 +735,24 @@ int main(void) {
 | 演算法 RAM | 覆寫 Flash 燒錄演算法使用的 RAM 起址與大小；留空則使用裝置預設值 |
 | Extra Loader | 附加外部 Flash Loader（額外 Loader，例如 SPI Flash） |
 
-<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/17-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16-2-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 > 若使用 J-Link 搭配 OpenOCD，Windows 需將驅動更換為 WinUSB。切換後 SEGGER 工具（Keil、J-Flash 等）將無法辨識 J-Link，還原方式為重新安裝 SEGGER J-Link Software。搭配 pyOCD 則無需更換驅動。
+
+#### MCU 除錯控制暫存器
+
+HT32 MCU 內建除錯控制暫存器，用於控制 CPU 在中斷點暫停時周邊的行為。以下為標準系列選項，不同系列有不同的選項。
+
+| 設定項目 | 說明 |
+|----------|------|
+| **設定 MCU 除錯控制暫存器** | 總開關。勾選後，每次除錯連線時自動寫入暫存器。未勾選則不寫入（相當於 Keil DebugSupport.ini 預設的 `if(0)`）。預設：**開啟** |
+| WDT 除錯模式啟用 (DBWDT) | CPU 暫停時同步凍結 WDT 計時器，防止中斷點除錯時觸發看門狗重置。**使用 RAM 軟體中斷點時建議開啟。** 預設：**開啟** |
+| 除錯睡眠模式 (DBSLP) | 除錯暫停時，Sleep 模式下維持 LDO/FCLK/HCLK 運作 |
+| 除錯深度睡眠模式 1 (DBDSLP1) | 除錯暫停時，Deep-Sleep 1 模式下維持 LDO/FCLK/HCLK 運作 |
+| 除錯深度睡眠模式 2 (DBDSLP2) | 除錯暫停時，Deep-Sleep 2 模式下維持 LDO/FCLK/HCLK 運作 |
+| 除錯省電模式 (DBPD) | 除錯暫停時，Power-Down 模式下維持 LDO/FCLK/HCLK 運作 |
+
+<img src="https://raw.githubusercontent.com/ht32-holtek/ht32-vscode/main/media/16-3-t.jpg" width="500" style="border:1px solid #ccc; border-radius:4px; padding:3px;">
 
 ---
 
