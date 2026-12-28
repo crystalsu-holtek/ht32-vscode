@@ -722,12 +722,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
           fs.writeFileSync(newPath, JSON.stringify({ projects: bgDirs }, null, 2), 'utf8');
         }
         // Write directly to settings.json — bypasses VS Code config API cache lag.
-        const settingsPath2 = path.join(parent, '.vscode', 'settings.json');
-        try {
-          const s2: any = fs.existsSync(settingsPath2) ? JSON.parse(fs.readFileSync(settingsPath2, 'utf8')) : {};
-          s2['ht32.internal.activeProjectFile'] = newFile;
-          fs.writeFileSync(settingsPath2, JSON.stringify(s2, null, 2), 'utf8');
-        } catch {}
+        const wsKey = path.basename(vscode.workspace.workspaceFile?.fsPath ?? '');
+        if (wsKey) { writeActiveProjectFileSetting(parent, wsKey, newFile); }
         // Update recent projects list so the renamed entry doesn't disappear.
         const recents = ctx.globalState.get<string[]>(RECENT_KEY, []);
         const updatedRecents = recents.map(p => pathEq(p, oldPath) ? newPath : p);
@@ -2542,7 +2538,7 @@ async function autoAttachProjectFromWorkspace(ctx: vscode.ExtensionContext, tree
           vscode.window.showWarningMessage(vscode.l10n.t('Skipped {0} invalid project(s). Check "HT32 VSCode" output for details.', invalidErrors.length));
         }
         if (bgNames.length === 0) {
-          const _af = vscode.workspace.getConfiguration('ht32').get<string>('internal.activeProjectFile');
+          const _af = readActiveProjectFile(parent);
           if (_af) {
             const _abs = path.isAbsolute(_af) ? _af : path.join(parent, _af);
             await removeRecentProject(ctx, _abs);
@@ -2568,7 +2564,7 @@ async function autoAttachProjectFromWorkspace(ctx: vscode.ExtensionContext, tree
         writeMakefileToolsSettings(root, bgNames, gccP ?? undefined);
         await generateTasksAndLaunchAndMakefile(root, { regenMakefile: false });
 
-        const _activeFile = vscode.workspace.getConfiguration('ht32').get<string>('internal.activeProjectFile');
+        const _activeFile = readActiveProjectFile(parent);
         if (_activeFile) {
           const _ht32wsAbs = path.isAbsolute(_activeFile) ? _activeFile : path.join(parent, _activeFile);
           if (fs.existsSync(_ht32wsAbs)) { await addRecentProject(ctx, _ht32wsAbs); }
@@ -2806,15 +2802,8 @@ async function openHt32vsFile(ctx: vscode.ExtensionContext, tree: ProjectTreePro
     && !!vscode.workspace.workspaceFile
     && pathEq(vscode.workspace.workspaceFile.fsPath, wsFilePath);
 
-  // Always write activeProjectFile to settings.json before any potential reload.
-  const settingsPath = path.join(bgParentDir, '.vscode', 'settings.json');
-  let settings: any = {};
-  if (fs.existsSync(settingsPath)) { try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {} }
-  settings['ht32.internal.activeProjectFile'] = fileName;
-  try {
-    fs.mkdirSync(path.join(bgParentDir, '.vscode'), { recursive: true });
-    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
-  } catch {}
+  // Write activeProjectFile keyed by target workspace file — survives reload, no cross-window conflict.
+  writeActiveProjectFileSetting(bgParentDir, `${baseName}.code-workspace`, fileName);
 
   if (inRightWs) {
     // Already in the correct workspace — just refresh the tree.
@@ -2956,13 +2945,35 @@ function setActiveBuildGenSetting(wsRoot: string, bgDirName: string | null): voi
   fs.writeFileSync(settingsPath, JSON.stringify(data, null, 2));
 }
 
-/** 直接從 settings.json 讀取 ht32.activeProjectFile，繞過 VS Code config API cache。 */
+/** 直接從 settings.json 讀取 ht32.activeProjectFile，繞過 VS Code config API cache。
+ *  格式為 { [wsBaseName]: htvsFileName }，以當前 workspaceFile 名稱為 key，不同視窗互不干擾。 */
 function readActiveProjectFile(bgParentDir: string): string | undefined {
   try {
     const settingsPath = path.join(computeWsOpenRoot(bgParentDir), '.vscode', 'settings.json');
     const data = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    return data['ht32.internal.activeProjectFile'] || undefined;
+    const val = data['ht32.internal.activeProjectFile'];
+    if (!val) return undefined;
+    // 相容舊格式（string）：直接回傳
+    if (typeof val === 'string') return val || undefined;
+    const wsKey = path.basename(vscode.workspace.workspaceFile?.fsPath ?? '');
+    if (!wsKey) return undefined;
+    return (val as Record<string, string>)[wsKey] || undefined;
   } catch { return undefined; }
+}
+
+/** 將 ht32.activeProjectFile map 的指定 key 寫入 settings.json。 */
+function writeActiveProjectFileSetting(bgParentDir: string, wsBaseName: string, htvsFileName: string): void {
+  const settingsPath = path.join(bgParentDir, '.vscode', 'settings.json');
+  let settings: any = {};
+  if (fs.existsSync(settingsPath)) { try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {} }
+  const existing = settings['ht32.internal.activeProjectFile'];
+  const map: Record<string, string> = (existing && typeof existing === 'object') ? { ...existing } : {};
+  map[wsBaseName] = htvsFileName;
+  settings['ht32.internal.activeProjectFile'] = map;
+  try {
+    fs.mkdirSync(path.join(bgParentDir, '.vscode'), { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+  } catch {}
 }
 
 /** 讀取並解析 .ht32vs 檔案，相容 trailing comma；失敗時回傳 undefined 並呼叫 onError。 */
@@ -2992,13 +3003,21 @@ function readProjectOrder(bgParentDir: string): string[] | undefined {
   return undefined;
 }
 
-/** 清除 .vscode/settings.json 的 ht32.activeProjectFile（Open Folder 模式用） */
+/** 清除 .vscode/settings.json 的 ht32.activeProjectFile（只移除當前視窗的 key）。 */
 function clearActiveProjectFileSetting(wsRoot: string): void {
   const settingsPath = path.join(wsRoot, '.vscode', 'settings.json');
   if (!fs.existsSync(settingsPath)) { return; }
   let data: any = {};
   try { data = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { return; }
-  delete data['ht32.internal.activeProjectFile'];
+  const val = data['ht32.internal.activeProjectFile'];
+  if (val && typeof val === 'object') {
+    const wsKey = path.basename(vscode.workspace.workspaceFile?.fsPath ?? '');
+    if (wsKey) delete val[wsKey];
+    if (Object.keys(val).length === 0) delete data['ht32.internal.activeProjectFile'];
+    else data['ht32.internal.activeProjectFile'] = val;
+  } else {
+    delete data['ht32.internal.activeProjectFile'];
+  }
   try { fs.writeFileSync(settingsPath, JSON.stringify(data, null, 2)); } catch {}
 }
 
@@ -4854,9 +4873,7 @@ async function generateTasksAndLaunchAndMakefile(
   // Read .ht32vs order for Build All sequence
   let ht32vsOrder: string[] | undefined;
   try {
-    let _s: any = {};
-    try { _s = JSON.parse(fs.readFileSync(path.join(bgParentDir, '.vscode', 'settings.json'), 'utf8')); } catch {}
-    const _f: string | undefined = _s['ht32.internal.activeProjectFile'];
+    const _f = readActiveProjectFile(bgParentDir);
     if (_f) {
       const _p = path.isAbsolute(_f) ? _f : path.join(bgParentDir, _f);
       const _ws = parseHt32vsFile(_p);
@@ -5652,6 +5669,84 @@ async function generateTasksAndLaunchAndMakefile(
     await new Promise<void>(r => setImmediate(r));
   }
 
+  // ── Defensive multi-instance merge ──────────────────────────────────────────
+  // Preserve tasks/configs for bg dirs that are on disk but not in our bgDirs scan.
+  // Handles the case where multiple VS Code instances convert sibling uvprojx files
+  // in the same workspace folder: each instance only knows its own bgDirs, so without
+  // this merge it would erase the sibling's tasks on every regenerate.
+  {
+    const existingTasksPath  = path.join(vscodeDir, 'tasks.json');
+    const existingLaunchPath = path.join(vscodeDir, 'launch.json');
+    if (fs.existsSync(existingTasksPath)) {
+      try {
+        const existingData: any       = JSON.parse(fs.readFileSync(existingTasksPath, 'utf8'));
+        const existingTaskList: any[] = existingData?.tasks ?? [];
+
+        // Identify foreign bg dirs via options.cwd: last path segment must be a valid
+        // bgDir on disk that is absent from our current bgDirs scan.
+        const foreignBgDirs = new Set<string>();
+        for (const task of existingTaskList) {
+          const cwd: string | undefined = task?.options?.cwd;
+          if (!cwd) continue;
+          const lastSeg = cwd.trimEnd().split('/').at(-1) ?? '';
+          if (!bgDirs.includes(lastSeg) && isBgDir(bgParentDir, lastSeg)) {
+            foreignBgDirs.add(lastSeg);
+          }
+        }
+
+        if (foreignBgDirs.size > 0) {
+          // Build the complete expected label set for all foreign bg dirs.
+          // Using full labels (not suffix) avoids false matches when two different dirs
+          // share the same bgDirSuffix (e.g. Project_iap vs build-gen-iap → both 'IAP').
+          const foreignLabels = new Set<string>();
+          for (const dir of foreignBgDirs) {
+            foreignLabels.add(buildLabel(dir));
+            foreignLabels.add(cleanLabel(dir));
+            foreignLabels.add(downloadLabel(dir));
+            foreignLabels.add(eraseLabel(dir));
+            foreignLabels.add(debugPreLaunchLabel(dir));
+            foreignLabels.add(openocdKeepLabel(dir));
+            foreignLabels.add(attachPreLaunchLabel(dir));
+            foreignLabels.add(compileLabel(dir));
+            foreignLabels.add(postBuildLabel(dir));
+          }
+          const sharedLabels = new Set(['Kill OpenOCD', 'Build All', 'Clean All']);
+
+          for (const task of existingTaskList) {
+            const label = task?.label;
+            if (!label || typeof label !== 'string' || sharedLabels.has(label)) continue;
+            // Match by cwd first (unambiguous: last segment is the dir name).
+            const cwd: string | undefined = task?.options?.cwd;
+            if (cwd) {
+              const lastSeg = cwd.trimEnd().split('/').at(-1) ?? '';
+              if (foreignBgDirs.has(lastSeg)) taskList.push(task);
+              // cwd present but not foreign → local task, skip regardless of label
+              continue;
+            }
+            // No cwd: match by full label (Download / OpenOCD / Attach / etc.)
+            if (foreignLabels.has(label)) taskList.push(task);
+          }
+
+          // Preserve launch configs for foreign bg dirs identified by name suffix "(SUFFIX)"
+          const foreignSuffixes = new Set([...foreignBgDirs].map(d => bgDirSuffix(d)));
+          if (fs.existsSync(existingLaunchPath)) {
+            try {
+              const existingLaunch: any    = JSON.parse(fs.readFileSync(existingLaunchPath, 'utf8'));
+              const existingConfigs: any[] = existingLaunch?.configurations ?? [];
+              for (const cfg of existingConfigs) {
+                const name: string | undefined = cfg?.name;
+                if (!name) continue;
+                const m = name.match(/\(([^)]+)\)$/);
+                if (m && foreignSuffixes.has(m[1])) configurations.push(cfg);
+              }
+            } catch { /* non-critical */ }
+          }
+        }
+      } catch { /* non-critical */ }
+    }
+  }
+  // ── end defensive merge ──────────────────────────────────────────────────────
+
   writeJsonPretty(path.join(vscodeDir, 'tasks.json'), { version: '2.0.0', tasks: taskList });
   writeJsonPretty(path.join(vscodeDir, 'launch.json'), { version: '0.2.0', configurations });
 
@@ -6132,7 +6227,7 @@ function registerTreeEditCommands(
     const bgName = path.basename(bgDir);
     const bgParentDir = path.dirname(bgDir);
     let ht32vsName = '';
-    try { ht32vsName = JSON.parse(fs.readFileSync(path.join(bgParentDir, '.vscode', 'settings.json'), 'utf8'))['ht32.internal.activeProjectFile'] ?? ''; } catch {}
+    ht32vsName = readActiveProjectFile(bgParentDir) ?? '';
     if (!ht32vsName) return;
     const ht32vsPath = path.join(bgParentDir, ht32vsName);
     let projects: string[] = [];
@@ -6257,18 +6352,7 @@ function writeOrUpdateProjectFile(bgParentDir: string, bgDirs: string[], project
   fs.writeFileSync(ht32vsPath, JSON.stringify({ projects: merged }, null, 2), 'utf8');
   try { writeCodeWorkspace(ht32vsPath, merged); } catch { /* non-critical */ }
 
-  // Write ht32.activeProjectFile into .vscode/settings.json so TreeView filters correctly
-  // after the next openFolder (or immediately if already in bgParentDir).
-  const settingsPath = path.join(bgParentDir, '.vscode', 'settings.json');
-  let settings: any = {};
-  if (fs.existsSync(settingsPath)) {
-    try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {}
-  }
-  settings['ht32.internal.activeProjectFile'] = projectName + '.ht32vs';
-  try {
-    fs.mkdirSync(path.join(bgParentDir, '.vscode'), { recursive: true });
-    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
-  } catch {}
+  writeActiveProjectFileSetting(bgParentDir, `${projectName}.code-workspace`, `${projectName}.ht32vs`);
 
   return ht32vsPath;
 }
@@ -6354,7 +6438,7 @@ class ProjectTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     // If ht32.activeProjectFile is set, read the .ht32vs file and filter to listed projects only.
     let wsAllowedDirs: Set<string> | undefined;
     let wsProjectOrder: string[] | undefined;
-    const _activeFile: string | undefined = _settingsData['ht32.internal.activeProjectFile'];
+    const _activeFile = readActiveProjectFile(wsRoot);
     if (_activeFile) {
       const _ht32vsPath = path.isAbsolute(_activeFile) ? _activeFile : path.join(parent, _activeFile);
       const _ws = parseHt32vsFile(_ht32vsPath);
@@ -6476,8 +6560,7 @@ class ProjectTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
     if (!this.root) return undefined;
     const vscodeDir = path.join(this.root, '.vscode');
     if (!fs.existsSync(vscodeDir)) return undefined;
-    let _activeFile = '';
-    try { _activeFile = JSON.parse(fs.readFileSync(path.join(computeWsOpenRoot(this.root), '.vscode', 'settings.json'), 'utf8'))['ht32.internal.activeProjectFile'] || ''; } catch {}
+    const _activeFile = readActiveProjectFile(computeWsOpenRoot(this.root)) ?? '';
     const item = new vscode.TreeItem(_activeFile ? path.basename(_activeFile, '.ht32vs') : '.vscode', state);
     item.contextValue = _activeFile ? 'vscodeRoot' : 'vscodeRootFolder';
     item.id = vscodeDir;

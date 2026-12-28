@@ -929,34 +929,6 @@ function patchStartupFromKeil(keilPath: string, gccTemplatePath: string, outPath
  * @param buildGenRoot build-gen 目錄，例如: path.join(projectRoot, 'build-gen')
  * @returns 若需要替換，回傳「替換後要放進 source.list/makefile 的相對路徑」，否則回傳 null
  */
-/**
- * INCBIN smart path resolution:
- * When a Keil .axf.bin is referenced (e.g. IAP.axf.bin), look for a sibling build-gen-*
- * directory whose project.settings.json has a matching targetName, and return the relative path
- * to its GCC output .bin (e.g. ../build-gen-iap/build/IAP.bin).
- */
-function resolveGccBinFromSiblingBuildGen(
-  targetName: string,   // e.g. "IAP"
-  bgParentDir: string,  // parent of outDir, i.e. .vscode/
-  outDir:      string   // current build-gen-xxx dir (for relative path calculation)
-): string | undefined {
-  try {
-    const dirs = fs.readdirSync(bgParentDir);
-    for (const d of dirs) {
-      const sibDir = path.join(bgParentDir, d);
-      if (!fs.statSync(sibDir).isDirectory()) continue;
-      if (!fs.existsSync(path.join(sibDir, 'project.meta.json'))) continue;
-      const settingsPath = path.join(sibDir, 'project.settings.json');
-      if (!fs.existsSync(settingsPath)) continue;
-      const meta = readProjectSettings(sibDir);
-      if ((meta.targetName ?? '').toLowerCase() === targetName.toLowerCase()) {
-        const binAbs = path.join(bgParentDir, d, 'build', `${meta.targetName}.bin`);
-        return normalize(path.relative(outDir, binAbs));
-      }
-    }
-  } catch { /* ignore */ }
-  return undefined;
-}
 
 /**
  * keil2gnu — 將 Keil armasm 語法的 .s 檔轉換為 GNU assembler 語法
@@ -1317,39 +1289,13 @@ export function keil2gnu(
     }
 
     // ── 15. INCBIN file → .incbin "file" ─────────────────────────────────
-    // 路徑以 srcDir 為基準解析後，轉成相對於 outDir 的路徑（避免 build-gen/ 找不到檔案）
-    // 若檔名是 *.axf.bin（Keil 輸出），嘗試自動對應到 sibling build-gen-* 的 GCC 輸出
+    // Binary files are deployed to the project root (two levels above make CWD build-gen-xxx/).
+    // *.axf.bin (Keil output) is renamed to *.bin (GCC convention, same as HT32-IDE asm() pattern).
     const incbinM = /^\s*INCBIN\s+(.+)$/i.exec(line);
     if (incbinM) {
       const rawBin = incbinM[1].trim().replace(/\s*@.*$/, '').trim();
-      const binAbs = path.resolve(srcDir, rawBin);
-      const axfMatch = /^(.+)\.axf\.bin$/i.exec(path.basename(rawBin));
-      let binRel: string;
-      if (axfMatch) {
-        // *.axf.bin — Keil build output; try to map to sibling GCC build-gen
-        const resolved = resolveGccBinFromSiblingBuildGen(axfMatch[1], path.dirname(outDir), outDir);
-        if (resolved) {
-          out.push(`/* [keil2gnu] INCBIN: ${path.basename(rawBin)} → GCC output ${resolved} */`);
-          binRel = resolved;
-        } else {
-          binRel = normalize(path.relative(outDir, binAbs));
-        }
-      } else {
-        // Plain .bin (e.g. IAP.bin) — also try sibling build-gen resolution first.
-        // If the IAP project was converted with the extension, its GCC output will be at
-        // sibling build-gen-xxx/build/IAP.bin, which is more reliable than the Keil-built
-        // binary at the original path.
-        const plainBinMatch = /^(.+)\.bin$/i.exec(path.basename(rawBin));
-        const siblingResolved = plainBinMatch
-          ? resolveGccBinFromSiblingBuildGen(plainBinMatch[1], path.dirname(outDir), outDir)
-          : undefined;
-        if (siblingResolved) {
-          out.push(`/* [keil2gnu] INCBIN: ${path.basename(rawBin)} → sibling GCC build ${siblingResolved} */`);
-          binRel = siblingResolved;
-        } else {
-          binRel = normalize(path.relative(outDir, binAbs));
-        }
-      }
+      const baseName = path.basename(rawBin).replace(/\.axf\.bin$/i, '.bin');
+      const binRel = '../../' + baseName;
       out.push(`\t.incbin "${binRel}"`);
       continue;
     }
