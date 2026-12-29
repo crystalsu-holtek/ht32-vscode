@@ -13,7 +13,7 @@ import { generateMakefile, buildProjectMeta, generateLinkerScript, patchStartupF
 import { StackAnalysisProvider, StackAnalysisTrackerFactory } from './tools/stackAnalysisProvider';
 import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList, pathEq } from './tools/utils';
 import { syncAfterBuildBats } from './tools/afterbuildSync';
-import { getDbgCtrlMap, lookupDbgCtrl, buildDbgCtrlCmds, DbgCtrlWriteCmd } from './tools/dbgCtrlConfig';
+import { getDbgCtrlMap, lookupDbgCtrl, buildDbgCtrlCmds, buildGdbRmwCmds, DbgCtrlWriteCmd } from './tools/dbgCtrlConfig';
 import { writeCodeWorkspace } from './tools/codeWorkspace';
 import { ht32CppToolsProvider } from './tools/cpptoolsProvider';
 import * as https from 'https';
@@ -1302,7 +1302,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
     const regCheck = [
       `$ext = (Get-ItemProperty 'HKCU:\\Software\\Classes\\.ht32vs' -EA SilentlyContinue).'(Default)'`,
       `$cmd = (Get-ItemProperty 'HKCU:\\Software\\Classes\\HT32WorkspaceFile\\shell\\open\\command' -EA SilentlyContinue).'(Default)'`,
-      `if ($ext -eq 'HT32WorkspaceFile' -and $cmd -like '*code.exe*') { 'ok' }`,
+      `if ($ext -eq 'HT32WorkspaceFile' -and $cmd -like '*code.exe* -n *') { 'ok' }`,
     ].join('; ');
     require('child_process').exec(
       `powershell -NoProfile -NonInteractive -Command "${regCheck}"`,
@@ -1375,7 +1375,7 @@ async function handlePyocdDisconnect(session: vscode.DebugSession): Promise<void
 /** 將 .ht32vs 關聯到 VS Code（HKCU，不需 admin）。回傳 true 表示成功。 */
 function registerHt32vsFileAssoc(): Promise<boolean> {
   const codeExe = process.execPath; // e.g. C:\Users\...\Code.exe (single backslashes)
-  const openCmdPs = `"${codeExe.replace(/'/g, "''")}" "%1"`;
+  const openCmdPs = `"${codeExe.replace(/'/g, "''")}" -n "%1"`;
   const script = [
     `$null = New-Item -Force -Path 'HKCU:\\Software\\Classes\\.ht32vs'`,
     `Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\.ht32vs' -Name '(Default)' -Value 'HT32WorkspaceFile'`,
@@ -2874,24 +2874,24 @@ async function openProjectFolderCommand(ctx: vscode.ExtensionContext, tree: Proj
 
 /**
  * For multi-project HT32-IDE conversions: scan each project's C sources for
- * `asm(".incbin \"../../name.bin\"")` inline assembly directives (HT32 IAP pattern).
+ * `asm(".incbin \"../name.bin\"")` inline assembly directives (HT32 IAP pattern).
  * When a referenced binary matches a sibling project's target name, append a Makefile
  * rule to the CONSUMER project so `make` automatically satisfies the dependency —
  * consistent with how uVision handles it (keil2gnu remaps the path in the generated .s).
  *
- * Example: Src_AP/iap.c has  asm(".incbin \"../../IAP.bin\"");
+ * Example: Src_AP/iap.c has  asm(".incbin \"../IAP.bin\"");
  *   → producer = Project_IAP, output = Project_IAP/build/IAP.bin
  *   → appends to Project_AP/Makefile:
- *       ../../IAP.bin: ../Project_IAP/build/IAP.bin
+ *       ../IAP.bin: ../Project_IAP/build/IAP.bin
  *           @cmd /c copy /Y "$<" "$@"
- *       all: ../../IAP.bin
+ *       all: ../IAP.bin
  */
 function autoDetectIncbinDeps(
   projects: Array<{ bgDir: string; projectName: string }>
 ): { message: string; file: string }[] {
   const warnings: { message: string; file: string }[] = [];
 
-  // Match .incbin "../../something.bin" inside C asm strings (quotes may be backslash-escaped)
+  // Match .incbin "../something.bin" inside C asm strings (quotes may be backslash-escaped)
   const INCBIN_RE = /\.incbin\s+\\?"((?:\.\.\/)+[^"\\]+\.bin)\\?"/gi;
 
   for (const { bgDir } of projects) {
@@ -2910,7 +2910,7 @@ function autoDetectIncbinDeps(
       INCBIN_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = INCBIN_RE.exec(content)) !== null) {
-        const incbinRel = m[1];  // e.g. "../../IAP.bin"
+        const incbinRel = m[1];  // e.g. "../IAP.bin"
         const binName   = path.basename(incbinRel);  // "IAP.bin"
         const msg = vscode.l10n.t("{0} embeds `{1}` via .incbin — build {1} first, then place it at `{2}` relative to the Makefile directory before building this project.", path.basename(srcAbs), binName, incbinRel);
         warnings.push({ message: msg, file: srcAbs });
@@ -4668,8 +4668,7 @@ function buildPyocdServerConfigs(params: {
   };
 
   const preConnectCmds = ['set mem inaccessible-by-default off', 'set remotetimeout 300'];
-  const write32Cmds = (dbgCtrlCmds ?? []).map(c =>
-    `monitor write32 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
+  const gdbRmwCmds = buildGdbRmwCmds(dbgCtrlCmds ?? []);
 
   const debugConfig = {
     name:    configName,
@@ -4678,7 +4677,7 @@ function buildPyocdServerConfigs(params: {
     runToEntryPoint:      'main',
     loadFiles:            [],
     preLaunchCommands:    preConnectCmds,
-    postLaunchCommands:   ['set step-mode on', 'monitor reset halt', ...write32Cmds, 'monitor arm semihosting enable'],
+    postLaunchCommands:   ['set step-mode on', 'monitor reset halt', ...gdbRmwCmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt'],
     preLaunchTask: debugBuildTask,
   };
@@ -4693,7 +4692,7 @@ function buildPyocdServerConfigs(params: {
     request: 'attach',
     ...attachBase,
     preAttachCommands:  preConnectCmds,
-    postAttachCommands: ['set step-mode on', 'monitor halt', ...write32Cmds, 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', ...gdbRmwCmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -4730,8 +4729,7 @@ function buildOpenocdServerConfigs(params: {
 
   const adapterCmds = bgPreConfigCmds.filter(c => c.startsWith('adapter '));
   const hlmCmds     = bgPreConfigCmds.filter(c => !c.startsWith('adapter '));
-  const mwwCmds = (dbgCtrlCmds ?? []).map(c =>
-    `monitor mww 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
+  const gdbRmwCmds = buildGdbRmwCmds(dbgCtrlCmds ?? []);
 
   const resetCmds = ['reset_config srst_only srst_push_pull srst_nogate'];
 
@@ -4769,7 +4767,7 @@ function buildOpenocdServerConfigs(params: {
     ],
     loadFiles:          [],
     preLaunchCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postLaunchCommands: ['set step-mode on', 'monitor reset halt', ...mwwCmds, 'monitor arm semihosting enable'],
+    postLaunchCommands: ['set step-mode on', 'monitor reset halt', ...gdbRmwCmds, 'monitor arm semihosting enable'],
     preLaunchTask: debugBuildTask,
   };
 
@@ -4785,7 +4783,7 @@ function buildOpenocdServerConfigs(params: {
       `echo ${OCD_READY_SENTINEL}`,
     ],
     preAttachCommands:  ['set mem inaccessible-by-default off', 'set remotetimeout 300'],
-    postAttachCommands: ['set step-mode on', 'monitor halt', ...mwwCmds, 'monitor arm semihosting enable'],
+    postAttachCommands: ['set step-mode on', 'monitor halt', ...gdbRmwCmds, 'monitor arm semihosting enable'],
     overrideResetCommands: ['monitor reset halt', 'tbreak *main'],
   };
 
@@ -4824,6 +4822,11 @@ function runAfterBuildSync(wsRoot: string): ConversionWarning[] {
           updatedNames.push(path.basename(r.batPath));
           batWarnings.push({
             message: vscode.l10n.t("'{0}' has been migrated for the VS Code project — please verify that the migrated behavior is correct.", path.basename(r.batPath)),
+            file: r.batPath,
+          });
+        } else if (r.action === 'unknown') {
+          batWarnings.push({
+            message: vscode.l10n.t("'{0}' is not handled by the extension — please verify that it works correctly in the VS Code environment.", path.basename(r.batPath)),
             file: r.batPath,
           });
         }
@@ -5341,8 +5344,7 @@ async function generateTasksAndLaunchAndMakefile(
           return buildDbgCtrlCmds(def, enabled);
         })()
       : undefined;
-    const mwwCmd = (dbgCtrlCmds ?? []).map(c =>
-      `monitor mww 0x${c.addr.toString(16).toUpperCase()} 0x${(c.mask >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
+    const gdbRmwCmds = buildGdbRmwCmds(dbgCtrlCmds ?? []);
 
     if (projSettings.serverType === 'pyocd') {
       // pyOCD branch — cortex-debug manages pyocd-gdbserver lifecycle
@@ -5415,7 +5417,7 @@ async function generateTasksAndLaunchAndMakefile(
         postLaunchCommands: [
           'set step-mode on',
           'monitor reset halt',
-          ...mwwCmd,
+          ...gdbRmwCmds,
           'monitor arm semihosting enable',
         ],
         preLaunchTask:  debugPreLaunchLabel(bg),
@@ -5442,7 +5444,7 @@ async function generateTasksAndLaunchAndMakefile(
         postAttachCommands: [
           'set step-mode on',
           'monitor halt',
-          ...mwwCmd,
+          ...gdbRmwCmds,
           'monitor arm semihosting enable',
         ],
         overrideResetCommands: [

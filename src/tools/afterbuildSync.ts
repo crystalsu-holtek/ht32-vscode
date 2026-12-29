@@ -5,18 +5,6 @@ import * as path from 'path';
 // Configuration
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Maximum $Rev number that the bundled bat is allowed to replace (inclusive).
- * An existing file with rev > this value is treated as "already newer / user-customised"
- * and is left untouched.
- */
-const MAX_REPLACEABLE_REV: Record<string, number> = {
-  'afterbuild.bat':      435,
-  'afterbuild_ap.bat':   437,
-  'afterbuild_iap.bat':  358,
-  'dfumaker_combo.bat':  359,
-  'srec_make_combo.bat': 527,
-};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -270,14 +258,17 @@ function parseBatPath(cmd: string): string | undefined {
 function setupSRecordDir(batDir: string): void {
   const srecDir    = path.join(batDir, 'SRecord');
   const hexEncDir  = path.join(batDir, 'HexEncode');
-  try { fs.mkdirSync(srecDir,   { recursive: true }); } catch { return; }
-  try { fs.mkdirSync(hexEncDir, { recursive: true }); } catch { /* non-fatal */ }
+  try { fs.mkdirSync(srecDir, { recursive: true }); } catch { return; }
   let files: string[];
   try { files = fs.readdirSync(batDir); } catch { return; }
   for (const f of files) {
     let destDir: string | undefined;
-    if (/^srec_.*\.exe$/i.test(f))                    destDir = srecDir;
-    else if (/^hex_encode\.exe$/i.test(f))            destDir = hexEncDir;
+    if (/^srec_.*\.exe$/i.test(f)) {
+      destDir = srecDir;
+    } else if (/^hex_encode\.exe$/i.test(f)) {
+      try { fs.mkdirSync(hexEncDir, { recursive: true }); } catch { /* non-fatal */ }
+      destDir = hexEncDir;
+    }
     if (!destDir) continue;
     try {
       fs.copyFileSync(path.join(batDir, f), path.join(destDir, f));
@@ -291,7 +282,7 @@ function setupSRecordDir(batDir: string): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface AfterBuildSyncResult {
-  action:  'copied' | 'updated' | 'skipped';
+  action:  'copied' | 'updated' | 'skipped' | 'unknown';
   batPath: string;
   message: string;
 }
@@ -299,8 +290,8 @@ export interface AfterBuildSyncResult {
 /**
  * Sync one bat file against its bundled counterpart.
  * - Not found on disk → copy from afterbuild/.
- * - Found, rev ≤ MAX_REPLACEABLE_REV → backup (.bak) + replace.
- * - Found, rev > MAX_REPLACEABLE_REV → skip (user has newer version).
+ * - Found, existingRev < bundledRev → backup (.bak) + replace.
+ * - Found, existingRev >= bundledRev (and bundledRev > 0) → skip (already up-to-date or newer).
  * - batName not in bundled set → returns undefined (not our file).
  */
 function syncOneBat(
@@ -366,9 +357,8 @@ function syncOneBat(
 
   // Case b: file exists → version check
   const existingContent = fs.readFileSync(batAbs, 'utf8');
-  const existingRev     = readBatRevision(existingContent);
-  const bundledRev      = readBatRevision(bundledContent);
-  const maxRev          = MAX_REPLACEABLE_REV[batName];
+  const existingRev = readBatRevision(existingContent);
+  const bundledRev  = readBatRevision(bundledContent);
 
   // For srec_make_combo.bat: clean up orphan srec_make.bat left by relocateBatToWsRoot
   // on re-conversion (case-a migration only runs when combo doesn't exist yet).
@@ -386,7 +376,7 @@ function syncOneBat(
     setupSRecordDir(path.dirname(batAbs));
   }
 
-  if (maxRev === undefined || existingRev > maxRev) {
+  if (bundledRev > 0 && existingRev >= bundledRev) {
     return { action: 'skipped', batPath: batAbs, message: '' };
   }
 
@@ -518,9 +508,15 @@ export function syncAfterBuildBats(
   } else {
     // Case 1: direct call to srec_make.bat — create srec_make_vscode.bat for VSCode.
     // srec_make.bat is left untouched so Keil continues to work.
-    if (path.basename(batAbs).toLowerCase() === 'srec_make.bat' && targetName) {
-      const r = createSrecMakeVscodeBat(batAbs, targetName, deviceName);
-      if (r) results.push(r);
+    if (path.basename(batAbs).toLowerCase() === 'srec_make.bat') {
+      if (targetName) {
+        const r = createSrecMakeVscodeBat(batAbs, targetName, deviceName);
+        if (r) results.push(r);
+      }
+      // srec_make.bat without targetName: recognised bat, skip creation silently.
+    } else {
+      // Unrecognised bat — no handling rules; caller will show a problem.
+      results.push({ action: 'unknown', batPath: batAbs, message: '' });
     }
     return results;  // primary bat is not a bundled file — no sibling scan
   }

@@ -169,8 +169,9 @@ export function lookupDbgCtrl(map: DbgCtrlMap, deviceName: string): DbgCtrlDef |
 }
 
 export interface DbgCtrlWriteCmd {
-  addr: number;
-  mask: number;
+  addr:      number;
+  clearMask: number; // OR of all known bits for this register (used for &= ~clearMask)
+  mask:      number; // OR of enabled bits (used for |= mask)
 }
 
 export function buildDbgCtrlCmds(
@@ -179,11 +180,22 @@ export function buildDbgCtrlCmds(
 ): DbgCtrlWriteCmd[] {
   const cmds: DbgCtrlWriteCmd[] = [];
   for (const reg of def.regs) {
+    let clearMask = 0;
     let mask = 0;
     for (const [key, bit] of reg.bits) {
-      if (enabledKeys.has(key) && bit.bitNum >= 0 && bit.bitNum <= 31) { mask |= (1 << bit.bitNum); }
+      if (bit.bitNum >= 0 && bit.bitNum <= 31) {
+        clearMask |= (1 << bit.bitNum);
+        if (enabledKeys.has(key)) { mask |= (1 << bit.bitNum); }
+      }
     }
-    if (mask !== 0) { cmds.push({ addr: reg.addr, mask: mask >>> 0 }); }
+    cmds.push({ addr: reg.addr, clearMask: clearMask >>> 0, mask: mask >>> 0 });
   }
   return cmds;
+}
+
+export function buildGdbRmwCmds(cmds: DbgCtrlWriteCmd[]): string[] {
+  return cmds.flatMap(c => [
+    `set *(unsigned int *)0x${c.addr.toString(16).toUpperCase()} &= ~0x${c.clearMask.toString(16).toUpperCase().padStart(8, '0')}`,
+    `set *(unsigned int *)0x${c.addr.toString(16).toUpperCase()} |= 0x${c.mask.toString(16).toUpperCase().padStart(8, '0')}`,
+  ]);
 }

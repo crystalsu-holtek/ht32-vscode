@@ -1289,13 +1289,13 @@ export function keil2gnu(
     }
 
     // ── 15. INCBIN file → .incbin "file" ─────────────────────────────────
-    // Binary files are deployed to the project root (two levels above make CWD build-gen-xxx/).
+    // Binary files are deployed to HT32_VSCode/ (one level above make CWD build-gen-xxx/).
     // *.axf.bin (Keil output) is renamed to *.bin (GCC convention, same as HT32-IDE asm() pattern).
     const incbinM = /^\s*INCBIN\s+(.+)$/i.exec(line);
     if (incbinM) {
       const rawBin = incbinM[1].trim().replace(/\s*@.*$/, '').trim();
       const baseName = path.basename(rawBin).replace(/\.axf\.bin$/i, '.bin');
-      const binRel = '../../' + baseName;
+      const binRel = '../' + baseName;
       out.push(`\t.incbin "${binRel}"`);
       continue;
     }

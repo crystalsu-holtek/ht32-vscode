@@ -1805,7 +1805,7 @@ ${(() => {
   <label class="checkbox-label"><input type="checkbox" id="${id('dbgCtrlEnable')}" ${s.dbgCtrlEnable ? 'checked' : ''} onchange="onDbgCtrlEnableChange('${esc2(bgName || '')}')"> ${vscode.l10n.t('Configure MCU Debug Control Register')}</label>
   <p class="hint" style="margin:2px 0 0 20px">${vscode.l10n.t('Write debug control register(s) on connect. When unchecked, the registers are not touched.')}</p>
 </div>
-<div id="${id('dbgCtrlOptions')}" style="${s.dbgCtrlEnable ? '' : 'opacity:0.4;pointer-events:none'}">${bitRows}
+<div id="${id('dbgCtrlOptions')}" style="margin-left:20px;padding-left:10px;border-left:2px solid var(--vscode-widget-border);${s.dbgCtrlEnable ? '' : 'opacity:0.4;pointer-events:none'}">${bitRows}
 </div>
 </div>`;
 })()}

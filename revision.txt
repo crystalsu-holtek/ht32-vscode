@@ -10,9 +10,10 @@ v0.4.2  (from v0.4.0)
   總開關 `dbgCtrlEnable`（預設勾選）+ 6 個子選項（DBWDT/DBSLP/DBDSLP1/DBDSLP2/DBPD/WWDT_PAUSE）；
   `dbgCtrlWdt` 預設勾選（凍結 WDT），其餘預設關閉；
   啟用後 `Generate Build & Debug Config` 在 `postLaunchCommands` / `postAttachCommands` 插入
-  `monitor write32`（pyOCD）或 `monitor mww`（OpenOCD / external）寫入對應 mask，
+  GDB read-modify-write 兩行命令（`&= ~clearMask` + `|= mask`）寫入對應 register，
   等同 Keil DebugSupport.ini 的 `_WDWORD(0x40088304, ...)` 功能；未啟用時不寫入暫存器。
   支援三條 server 路徑：pyocd、openocd、external。
+- `.ht32vs` 檔案關聯：雙擊開啟時強制開新 VS Code 視窗（`-n` 參數）
 - `conf/dbg-ctrl.ini`：新增 MCU debug control register 設定檔，以最長前綴匹配查找 MCU 型號：
   `[default]` = 標準系列 MCUDBGCR（0x40088304，bit 0/1/2/3/14）；
   `[HT32F490]`/`[HT32F493]` = DEBUG_CTRL（0xE0042004，bit 0/1/2/8/9）；
