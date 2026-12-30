@@ -276,12 +276,10 @@ Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 
 > Group 5 完成後，加密段的 `IF EXIST <subdir>\build\<TARGET>.bin` 自然成立 → GOTO SKIP → `~-5%` trim 後 ICNAME 保持 deviceName 後 5 碼，不需額外 GOTO 規則。
 
 **Group 6 — Format B 設定變數（v13–v16，IN_FULL_PATH 格式）**
-- `SET IN_OBJ_PATH=(.*)Obj` → `SET IN_OBJ_PATH=$1build`（`AP\Obj`→`AP\build`；`Obj`→`build`）
-- `SET IN_FILE_HEX=IAP_AP\.hex` → `SET IN_FILE_HEX=<TARGET>.hex`
-- `SET IN_FILE_HEX=HT32\.hex` → `SET IN_FILE_HEX=<TARGET>.hex`
-- `SET IN_FILE_BIN=IAP_AP\.axf\.bin\\AP` → `SET IN_FILE_BIN=<TARGET>.bin`
-- `SET IN_FILE_BIN=HT32\.axf\.bin` → `SET IN_FILE_BIN=<TARGET>.bin`
-- `SET OUT_FILE_CRC_BIN=IAP_AP\.axf\.bin\\(.+)` → `SET OUT_FILE_CRC_BIN=$1`（剝除子目錄前綴，保留原檔名；v15–v16 原本就無前綴，不 match）
+- `SET IN_OBJ_PATH=…<subdir>\Obj` → `SET IN_OBJ_PATH=<subdir>\build`（任意前綴路徑自動剝除；`Obj` 裸值→`build`）；`<subdir>` 透過 `wsRoot` scan 對應到 `Project_*` 目錄名
+- `SET IN_FILE_HEX=<任意>.hex` → `SET IN_FILE_HEX=<TARGET>.hex`
+- `SET IN_FILE_BIN=<任意>.axf.bin\AP` 或 `<任意>.axf.bin` → `SET IN_FILE_BIN=<TARGET>.bin`
+- `SET OUT_FILE_CRC_BIN=<任意>.axf.bin\<filename>` → `SET OUT_FILE_CRC_BIN=<filename>`（剝除子目錄前綴，保留原檔名；v15–v16 原本就無前綴，不 match）
 
 **Group 7 — Format B IN_FULL_PATH 重構（v13–v16）**
 - `SET IN_FULL_PATH=.\HT32\%ICNAME%\%IN_OBJ_PATH%` → `SET IN_FULL_PATH=%IN_OBJ_PATH%`
@@ -291,10 +289,27 @@ Case 1 的 `srec_make.bat` 由 `patchSrecMakeBat()` 原地 patch，工具放在 
 > `IN_FULL_PATH=%IN_OBJ_PATH%` 為相對路徑；ht32-postbuild task 的 `cwd=${workspaceFolder}`，`AP\build` 相對此正確。
 
 **Group 8 — Format B 加密段（v13–v14 only）**
-- `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%\IAP_AP\.axf\.bin` → `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%`
+- `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%\<任意>.axf.bin` → `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%`
 
 > v15–v16 加密段原本就是 `SET IN_FULL_PATH_BIN=%IN_FULL_PATH%`，不需改。  
 > 所有版本的加密段均**無條件執行**（無 `AP_ENCRYPT` 旗標）；`AP_ENCRYPT` flag 只存在於 `srec_make_combo.bat`。
+
+**Group 9 — HTEncrypt32 CWD 修正（全加密版本）**
+
+`HTEncrypt32.exe` 是 GUI-subsystem 應用程式，啟動時從 CWD 讀取 `Command_Key.bin`；且不接受絕對路徑（磁碟代號前綴 → `Console mode error!`）。Keil 以 xcopy 把 exe 複製到 CWD 再執行可繞過此限制；VSCode 環境 CWD 為 `HT32_VSCode/`，`Command_Key.bin` 不在此。
+
+修正方式：
+
+```bat
+pushd "%~dp0"
+FOR %%W IN ("%CURR_PATH%") DO HTEncrypt32.exe /s "..\%%~nxW\<inPath>" Encrypt_Key.bin "..\%%~nxW\<outPath>" > "..\%%~nxW\digest.txt"
+popd
+```
+
+- `pushd "%~dp0"` 切到 `Tools\`，讓 `Command_Key.bin` 在 CWD
+- `FOR %%W IN ("%CURR_PATH%") DO %%~nxW` 動態取得 workspace 目錄名（如 `HT32_VSCode`），建構純相對路徑 `..\HT32_VSCode\...`
+- `%CURR_PATH%` 由 bat 加密段開頭的 `SET CURR_PATH=%CD%` 在 pushd 前設定
+- `popd` 還原 CWD，後續 `FOR /F .\digest.txt` 和 `DEL` 繼續正常運作
 
 ---
 
@@ -409,8 +424,8 @@ Post-Build task 的 `cwd` 固定為 `${workspaceFolder}`（= `HT32_VSCode/`）�
 | `wrapPostBuildCmd()` | `ht32-project-assistant-for-vs-code.ts` | .bat 自動加 `cmd /c` |
 | `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync；傳 `targetName` / `deviceName` |
 | `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `createSrecMakeVscodeBat` |
-| `createSrecMakeVscodeBat(srcBatAbs, targetName, deviceName?)` | `afterbuildSync.ts` | 讀 `srec_make.bat` → patch → 寫成 `srec_make_vscode.bat`；原檔不動 |
-| `patchSrecMakeBat(content, targetName, deviceName?)` | `afterbuildSync.ts` | 純函式，對 bat 內容套用 8 Groups 規則 |
+| `createSrecMakeVscodeBat(srcBatAbs, targetName, deviceName?, wsRoot?)` | `afterbuildSync.ts` | 讀 `srec_make.bat` → patch → 寫成 `srec_make_vscode.bat`；原檔不動 |
+| `patchSrecMakeBat(content, targetName, deviceName?, wsRoot?)` | `afterbuildSync.ts` | 純函式，對 bat 內容套用 9 Groups 規則；`wsRoot` 傳入時即時 scan `Project_*` 目錄供 mapDir 對應 |
 | `migrateAddYourCodeBlock(oldContent, newContent)` | `afterbuildSync.ts` | 舊 bat ADD_YOUR_CODE_HERE 區塊 → 新 bat（新 bat 該區塊為空時才搬） |
 
 ---

@@ -347,7 +347,7 @@ function translateKeilPostBuildCmd(
   cmd:        string,
   projDir:    string,
   wsRoot:     string,
-  _outDirAbs: string,
+  outDirAbs:  string,
   targetName: string,
   deviceName: string,
   warnings?:  ConversionWarning[],
@@ -360,7 +360,7 @@ function translateKeilPostBuildCmd(
     const keilSrc = cmdCopyM[1].replace(/^"|"$/g, '');
     const keilDst = cmdCopyM[2].replace(/^"|"$/g, '');
     if (/^[!#]L\.bin$/i.test(keilSrc)) {
-      const binAbs  = path.join(_outDirAbs, 'build', targetName + '.bin');
+      const binAbs  = path.join(outDirAbs, 'build', targetName + '.bin');
       const binRel  = path.relative(wsRoot, binAbs);
       const dstAbs  = path.resolve(projDir, keilDst.replace(/\//g, path.sep));
       const dstRel  = path.relative(wsRoot, dstAbs);
@@ -390,7 +390,7 @@ function translateKeilPostBuildCmd(
     const vscodeBat = path.join(path.dirname(absPath), 'srec_make_vscode.bat');
     try {
       const batContent = fs.readFileSync(absPath, 'utf8');
-      fs.writeFileSync(vscodeBat, patchSrecMakeBat(batContent, targetName, deviceName));
+      fs.writeFileSync(vscodeBat, patchSrecMakeBat(batContent, targetName, deviceName, wsRoot));
       warnings?.push({ message: vscode.l10n.t("'{0}' has been migrated for the VS Code project — please verify that the migrated behavior is correct.", 'srec_make_vscode.bat'), file: vscodeBat });
     } catch (e) {
       warnings?.push({ message: vscode.l10n.t("Could not create srec_make_vscode.bat ({0}); post-build command may fail. Run 'Open Project' to retry.", (e as NodeJS.ErrnoException).message ?? String(e)) });

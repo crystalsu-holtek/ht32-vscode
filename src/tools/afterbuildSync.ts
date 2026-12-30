@@ -86,11 +86,25 @@ function migrateAddYourCodeBlock(oldContent: string, newContent: string): string
  * @param content     Raw content of srec_make.bat read from disk.
  * @param targetName  Build output base-name, e.g. "0902_21125231_F52352_AP".
  */
-export function patchSrecMakeBat(content: string, targetName: string, deviceName?: string): string {
+export function patchSrecMakeBat(content: string, targetName: string, deviceName?: string, wsRoot?: string): string {
   // Normalise to LF so all line-anchored regexes use simple \n boundaries;
   // restore CRLF at the end if the original file used it.
   const hasCRLF = content.includes('\r\n');
   let s = hasCRLF ? content.replace(/\r\n/g, '\n') : content;
+
+  // Scan Project_* dirs from wsRoot each call so the mapping is always fresh.
+  // Map a bat subdir name (e.g. 'AP') to the VSCode project dir (e.g. 'Project_52352_AP').
+  let vscDirs: string[] | undefined;
+  if (wsRoot) {
+    try {
+      vscDirs = fs.readdirSync(wsRoot, { withFileTypes: true })
+        .filter(e => e.isDirectory() && /^Project_/i.test(e.name)
+          && fs.existsSync(path.join(wsRoot, e.name, 'project.meta.json')))
+        .map(e => e.name);
+    } catch { /* skip */ }
+  }
+  const mapDir = (dir: string): string =>
+    vscDirs?.find(d => d === dir || d.endsWith('_' + dir)) ?? dir;
 
   // ── Group 2: xcopy / DEL cleanup ─────────────────────────────────────────
   // Remove the entire IF EXIST / xcopy / :SKIP_COPYn block (1 or 2 xcopy lines).
@@ -145,19 +159,19 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   // Pattern: skip optional IC-variable dir (%N\ or %VARNAME%\), capture subproject, drop rest.
   // NOTE: Group 5 IN_FILE_PATH uses the same core pattern — keep them in sync.
   s = s.replace(
-    /^([ \t]*SET[ \t]+FPATH2?[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\[^\n]*/gim,
-    (_m, p, dir) => `${p}${dir}\\build\\`,
+    /^([ \t]*SET[ \t]+FPATH2?[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([^\\]+)\\[^\n]*/gim,
+    (_m, p, dir) => `${p}${mapDir(dir)}\\build\\`,
   );
   // FPATHCRC: .\HT32\...\xxx.hex → <subproject>\build\xxx.hex  (v11: AP\build\IAP_AP_CRC.hex)
   s = s.replace(
-    /^([ \t]*SET[ \t]+FPATHCRC[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\(?:[^\\\n]+\\)*([^\\\n]+\.hex)[ \t]*$/gim,
-    (_m, p, dir, filename) => `${p}${dir}\\build\\${filename}`,
+    /^([ \t]*SET[ \t]+FPATHCRC[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([^\\]+)\\(?:[^\\\n]+\\)*([^\\\n]+\.hex)[ \t]*$/gim,
+    (_m, p, dir, filename) => `${p}${mapDir(dir)}\\build\\${filename}`,
   );
   // FPATHIAP: .\HT32\...\xxx.axf [INCREMENTAL] → <subproject>\build\xxx.elf [INCREMENTAL]
   // (Keil JLink ini — harmless in VSCode, but patch so path is at least consistent)
   s = s.replace(
-    /^([ \t]*SET[ \t]+FPATHIAP[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?(\w+)\\(?:[^\\\n]+\\)*([^\\\n]+)\.axf([ \t]+[^\n]*?)?[ \t]*$/gim,
-    (_m, p, dir, filename, suffix) => `${p}${dir}\\build\\${filename}.elf${suffix ?? ''}`,
+    /^([ \t]*SET[ \t]+FPATHIAP[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([^\\]+)\\(?:[^\\\n]+\\)*([^\\\n]+)\.axf([ \t]+[^\n]*?)?[ \t]*$/gim,
+    (_m, p, dir, filename, suffix) => `${p}${mapDir(dir)}\\build\\${filename}.elf${suffix ?? ''}`,
   );
   // IN_FILE: any *.hex name → TARGET.hex  (IAP_AP.hex, AP.hex, HT32.hex, …)
   s = s.replace(/^([ \t]*SET[ \t]+IN_FILE[ \t]*=)\S+\.hex[ \t]*$/im,  `$1${targetName}.hex`);
@@ -175,8 +189,8 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   //   .\HT32\AP\AP.axf.bin                   (older variant)
   // NOTE: Group 4 FPATH uses the same core pattern — keep them in sync.
   s = s.replace(
-    /^([ \t]*SET[ \t]+IN_FILE_PATH[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([A-Za-z]\w*)\\[^\n]*/gim,
-    (_m, p, dir) => `${p}${dir}\\build`,
+    /^([ \t]*SET[ \t]+IN_FILE_PATH[ \t]*=)\.\\HT32\\(?:%\w+%\\|%\d\\)?([^\\]+)\\[^\n]*/gim,
+    (_m, p, dir) => `${p}${mapDir(dir)}\\build`,
   );
   // IN_FILE_BIN: bare AP or *.axf.bin (must run before ICNAME detection overwrites it)
   s = s.replace(/^([ \t]*SET[ \t]+IN_FILE_BIN[ \t]*=)(?:AP|\S+\.axf\.bin)[ \t]*$/im, `$1${targetName}.bin`);
@@ -187,22 +201,26 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   // GOTO SKIP_NAME_PRCESS → ICNAME stays at 5-char trim; no extra GOTO needed.
 
   // ── Group 6: Format-B settings (v13–v16) ─────────────────────────────────
-  // IN_OBJ_PATH: strip trailing "Obj" word, keep any preceding subdir (e.g. AP\)
-  // Greedy .* ensures the rightmost \bObj\b is matched, not the first one.
-  s = s.replace(/^([ \t]*SET[ \t]+IN_OBJ_PATH[ \t]*=)(.*)\bObj\b([ \t]*)$/im, '$1$2build$3');
+  // IN_OBJ_PATH: strip path prefix and trailing \Obj, keep the last subdir name.
+  // (?:.*\\)? skips any leading prefix (e.g. .\HT32\%ICNAME%\); ([^\\]+) captures
+  // the subdir (AP, IAP, AP-IAP …); the outer group is optional to handle bare "Obj".
+  s = s.replace(
+    /^([ \t]*SET[ \t]+IN_OBJ_PATH[ \t]*=)(?:(?:.*\\)?([^\\]+)\\)?Obj([ \t]*)$/im,
+    (_m, p, subdir, trail) => `${p}${subdir ? mapDir(subdir) + '\\' : ''}build${trail}`,
+  );
   // IN_FILE_HEX
   s = s.replace(
-    /^([ \t]*SET[ \t]+IN_FILE_HEX[ \t]*=)(?:IAP_AP|HT32)\.hex[ \t]*$/im,
+    /^([ \t]*SET[ \t]+IN_FILE_HEX[ \t]*=)\S+\.hex[ \t]*$/im,
     `$1${targetName}.hex`,
   );
-  // IN_FILE_BIN  (IAP_AP.axf.bin\AP  or  HT32.axf.bin)
+  // IN_FILE_BIN  (\S+.axf.bin\AP  or  \S+.axf.bin)
   s = s.replace(
-    /^([ \t]*SET[ \t]+IN_FILE_BIN[ \t]*=)(?:IAP_AP\.axf\.bin\\AP|HT32\.axf\.bin)[ \t]*$/im,
+    /^([ \t]*SET[ \t]+IN_FILE_BIN[ \t]*=)\S+\.axf\.bin(?:\\AP)?[ \t]*$/im,
     `$1${targetName}.bin`,
   );
-  // OUT_FILE_CRC_BIN: strip IAP_AP.axf.bin\ subdir prefix, keep the filename
+  // OUT_FILE_CRC_BIN: strip \S+.axf.bin\ subdir prefix, keep the filename
   s = s.replace(
-    /^([ \t]*SET[ \t]+OUT_FILE_CRC_BIN[ \t]*=)IAP_AP\.axf\.bin\\(.+)/im,
+    /^([ \t]*SET[ \t]+OUT_FILE_CRC_BIN[ \t]*=)\S+\.axf\.bin\\(.+)/im,
     '$1$2',
   );
 
@@ -220,11 +238,31 @@ export function patchSrecMakeBat(content: string, targetName: string, deviceName
   );
 
   // ── Group 8: Format-B encrypt section (v13–v14 only) ─────────────────────
-  // Strip \IAP_AP.axf.bin subdir appended to IN_FULL_PATH_BIN.
+  // Strip \<name>.axf.bin subdir appended to IN_FULL_PATH_BIN.
   // v15–v16 already use  SET IN_FULL_PATH_BIN=%IN_FULL_PATH%  without the suffix.
   s = s.replace(
-    /^([ \t]*SET[ \t]+IN_FULL_PATH_BIN[ \t]*=)(%IN_FULL_PATH%)\\IAP_AP\.axf\.bin[ \t]*$/im,
+    /^([ \t]*SET[ \t]+IN_FULL_PATH_BIN[ \t]*=)(%IN_FULL_PATH%)\\\S+\.axf\.bin[ \t]*$/im,
     '$1$2',
+  );
+
+  // ── Group 9: HTEncrypt32 CWD fix ─────────────────────────────────────────
+  // HTEncrypt32.exe is a GUI-subsystem app that requires CWD = its own
+  // directory at launch (looks for Command_Key.bin in CWD). In Keil the bat
+  // ran from the project dir after xcopy, so the exe and key were in CWD. In
+  // VSCode the bat's CWD is the workspace root (HT32_VSCode\) → "Console
+  // mode error!" because Command_Key.bin is not there.
+  // Fix: pushd to %~dp0 (Tools\). HTEncrypt32 also rejects absolute paths
+  // (drive-letter prefix → "Console mode error!"), so we cannot use
+  // %CURR_PATH%\ directly. Instead, FOR %%W extracts only the last path
+  // component of %CURR_PATH% (e.g. "HT32_VSCode") to build a relative path
+  // "..\HT32_VSCode\..." that is valid from Tools\. popd restores CWD so the
+  // subsequent FOR /F .\digest.txt and DEL work normally.
+  s = s.replace(
+    /^([ \t]*)%EN_CMD%[ \t]+\/s[ \t]+(\S+)[ \t]+\.\.\\Tools\\Encrypt_Key\.bin[ \t]+(\S+)[ \t]*>[ \t]*digest\.txt[ \t]*$/gim,
+    (_m, indent, inPath, outPath) =>
+      `${indent}pushd "%~dp0"\n` +
+      `${indent}FOR %%W IN ("%CURR_PATH%") DO HTEncrypt32.exe /s "..\\%%~nxW\\${inPath}" Encrypt_Key.bin "..\\%%~nxW\\${outPath}" > "..\\%%~nxW\\digest.txt"\n` +
+      `${indent}popd`,
   );
 
   return hasCRLF ? s.replace(/\n/g, '\r\n') : s;
@@ -441,10 +479,11 @@ function createSrecMakeVscodeBat(
   srcBatAbs:   string,
   targetName:  string,
   deviceName?: string,
+  wsRoot?:     string,
 ): AfterBuildSyncResult | undefined {
   if (!fs.existsSync(srcBatAbs)) return undefined;
-  const srcContent   = fs.readFileSync(srcBatAbs, 'utf8');
-  const patched      = patchSrecMakeBat(srcContent, targetName, deviceName);
+  const srcContent = fs.readFileSync(srcBatAbs, 'utf8');
+  const patched = patchSrecMakeBat(srcContent, targetName, deviceName, wsRoot);
   const vscodeBatAbs = path.join(path.dirname(srcBatAbs), 'srec_make_vscode.bat');
 
   let action: 'copied' | 'updated' | 'skipped';
@@ -510,7 +549,7 @@ export function syncAfterBuildBats(
     // srec_make.bat is left untouched so Keil continues to work.
     if (path.basename(batAbs).toLowerCase() === 'srec_make.bat') {
       if (targetName) {
-        const r = createSrecMakeVscodeBat(batAbs, targetName, deviceName);
+        const r = createSrecMakeVscodeBat(batAbs, targetName, deviceName, wsRoot);
         if (r) results.push(r);
       }
       // srec_make.bat without targetName: recognised bat, skip creation silently.
