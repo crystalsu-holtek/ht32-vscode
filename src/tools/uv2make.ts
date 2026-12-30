@@ -391,6 +391,7 @@ function translateKeilPostBuildCmd(
     try {
       const batContent = fs.readFileSync(absPath, 'utf8');
       fs.writeFileSync(vscodeBat, patchSrecMakeBat(batContent, targetName, deviceName));
+      warnings?.push({ message: vscode.l10n.t("'{0}' has been migrated for the VS Code project — please verify that the migrated behavior is correct.", 'srec_make_vscode.bat'), file: vscodeBat });
     } catch (e) {
       warnings?.push({ message: vscode.l10n.t("Could not create srec_make_vscode.bat ({0}); post-build command may fail. Run 'Open Project' to retry.", (e as NodeJS.ErrnoException).message ?? String(e)) });
     }
@@ -433,7 +434,7 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
   const fallbackName = path.basename(opts.uvprojx, '.uvprojx');
   // GNU_ARM/ is a sibling of Project/ inside HT32_VSCode/ — startup .s files go here
   const gnuArmRoot = path.join(path.dirname(outDirAbs), 'GNU_ARM');
-  const infoRaw = extractProjectInfo(doc, projDir, fallbackName, outDirAbs, opts.extPath, gnuArmRoot);
+  const infoRaw = extractProjectInfo(doc, projDir, fallbackName, outDirAbs, opts.extPath, gnuArmRoot, convWarnings);
   const info = remapInfoToOutDir(infoRaw, projDir, outDirAbs, convWarnings, opts.uvprojx);
 
   if (infoRaw.symdefsOutputFile) {
@@ -935,10 +936,13 @@ function patchStartupFromKeil(keilPath: string, gccTemplatePath: string, outPath
  *
  * 轉換規則詳見 ARCHITECTURE.md「Keil armasm → GNU assembler 語法轉換表」
  *
- * @param keilText   Keil .s 原始文字
- * @param srcDir     原始 .s 檔所在目錄（用於解析 INCLUDE 相對路徑）
- * @param outDir     輸出目錄（INCLUDE 的檔案也會轉換後輸出到這裡）
- * @param visited    防止遞迴 INCLUDE 循環（呼叫者不需傳入）
+ * @param keilText      Keil .s 原始文字
+ * @param srcDir        .s 檔自身目錄（用於解析 INCLUDE 相對路徑）
+ * @param outDir        輸出目錄（GNU_ARM/）；INCLUDE 的 _gcc.s 輸出到此；Rule 3 copy 目的地
+ * @param bgDir         make CWD（Project_xxx/）；.incbin 路徑以此為基準
+ * @param incbinSrcDir  INCBIN 路徑解析基準（uvprojx 所在目錄）；未傳時 fallback 到 srcDir
+ * @param siblingBinMap 由呼叫者預先建立的 sibling build-gen map（targetName → bgDir-relative bin path）
+ * @param visited       防止遞迴 INCLUDE 循環（呼叫者不需傳入）
  * @returns GNU assembler 語法文字
  */
 function emitSiDataBlock(out: string[]) {
@@ -955,11 +959,16 @@ function emitSiDataBlock(out: string[]) {
   out.push('\t.word  _ebss');
   out.push('');
 }
+
 export function keil2gnu(
   keilText: string,
   srcDir: string,
   outDir: string,
-  visited: Set<string> = new Set()
+  bgDir: string,
+  incbinSrcDir?: string,
+  siblingBinMap?: Map<string, string>,
+  visited: Set<string> = new Set(),
+  warnings?: ConversionWarning[]
 ): string {
   // Pre-process: join Keil line continuations（\ 在行尾表示接下一行）
   const joined = keilText.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
@@ -974,6 +983,9 @@ export function keil2gnu(
   let currentArea     = '';     // 'STACK' | 'HEAP' | '' = other
   let siDataEmitted   = false;  // .word _sidata/etc. block already emitted
   const condStack: ('def' | 'if')[] = [];  // track IF nesting: 'def'=#ifdef, 'if'=.if
+
+  const effectiveSibMap  = siblingBinMap ?? new Map<string, string>();
+  const effectiveIncbinSrcDir = incbinSrcDir ?? srcDir;
 
   // Keil STACK/HEAP area labels replaced by GCC-style equivalents — skip them
   const SKIP_IN_STACK_HEAP = new Set([
@@ -1274,7 +1286,7 @@ export function keil2gnu(
         visited.add(incAbs);
         try {
           const incText = fs.readFileSync(incAbs, 'utf8');
-          const converted = keil2gnu(incText, path.dirname(incAbs), outDir, visited);
+          const converted = keil2gnu(incText, path.dirname(incAbs), outDir, bgDir, incbinSrcDir, siblingBinMap, visited, warnings);
           fs.mkdirSync(outDir, { recursive: true });
           fs.writeFileSync(incDst, converted, 'utf8');
           logInfo(`keil2gnu: converted include ${incFile} → ${incBase}`);
@@ -1289,13 +1301,61 @@ export function keil2gnu(
     }
 
     // ── 15. INCBIN file → .incbin "file" ─────────────────────────────────
-    // Binary files are deployed to HT32_VSCode/ (one level above make CWD build-gen-xxx/).
-    // *.axf.bin (Keil output) is renamed to *.bin (GCC convention, same as HT32-IDE asm() pattern).
+    // 規則（優先序由高到低）：
+    //  1/2. xxx.bin / xxx.axf.bin → 以 targetName 比對 sibling build-gen（siblingBinMap）；
+    //       否則 path.relative(bgDir, fallbackAbs)；axf.bin strip .axf 並保留目錄前綴
+    //  3. 其他，在 Keil 專案目錄下且存在 → copy 到 outDir（GNU_ARM/），使用純檔名（GAS 透過 -I../GNU_ARM 找到）
+    //  4. 其他，在 Keil 專案目錄外，或不存在 → path.relative(bgDir, binAbs)
     const incbinM = /^\s*INCBIN\s+(.+)$/i.exec(line);
     if (incbinM) {
       const rawBin = incbinM[1].trim().replace(/\s*@.*$/, '').trim();
-      const baseName = path.basename(rawBin).replace(/\.axf\.bin$/i, '.bin');
-      const binRel = '../' + baseName;
+      const binAbs = path.resolve(effectiveIncbinSrcDir, rawBin);
+      const baseName = path.basename(rawBin);
+      const axfMatch = /^(.+)\.axf\.bin$/i.exec(baseName);
+      const plainBinMatch = /^(.+)\.bin$/i.exec(baseName);
+      let binRel: string;
+      if (axfMatch || plainBinMatch) {
+        // Rule 1/2: .bin or .axf.bin — try sibling build-gen first, then fallback.
+        const stem        = axfMatch?.[1] ?? plainBinMatch![1];
+        const fallbackAbs = axfMatch
+          ? path.join(path.dirname(binAbs), axfMatch[1] + '.bin')  // strip .axf, preserve dir
+          : binAbs;
+        const resolved = effectiveSibMap.get(stem.toLowerCase());
+        if (resolved) {
+          out.push(`/* [keil2gnu] INCBIN: ${baseName} → GCC build ${resolved} */`);
+          binRel = resolved;
+        } else {
+          binRel = normalize(path.relative(bgDir, fallbackAbs));
+        }
+      } else {
+        // Rule 3/4: non-.bin file.
+        // "In Keil project dir" = path doesn't escape incbinSrcDir (no leading ..).
+        const relFromSrc = normalize(path.relative(effectiveIncbinSrcDir, binAbs));
+        const inKeilDir  = !relFromSrc.startsWith('..');
+        if (inKeilDir && fs.existsSync(binAbs)) {
+          // Rule 3: file is inside the Keil project tree and already exists → copy alongside _gcc.s.
+          // GAS finds the bare filename via -I../GNU_ARM in ASFLAGS.
+          const destAbs = path.join(outDir, baseName);
+          try {
+            if (fs.existsSync(destAbs)) {
+              const existing = fs.readFileSync(destAbs);
+              const incoming = fs.readFileSync(binAbs);
+              if (!existing.equals(incoming)) {
+                warnings?.push({ message: vscode.l10n.t("INCBIN '{0}': a file with the same name from a different source will overwrite the previously copied version. Rename one of the INCBIN resources to avoid conflicts.", baseName) });
+              }
+            }
+            fs.copyFileSync(binAbs, destAbs);
+            out.push(`/* [keil2gnu] INCBIN: ${baseName} copied to output directory */`);
+            binRel = baseName;
+          } catch {
+            binRel = normalize(path.relative(bgDir, binAbs));
+          }
+        } else {
+          // Rule 4: file is outside the Keil project tree, or not yet present (bat-generated).
+          // Path is relative to make CWD (bgDir) — valid for GAS at build time.
+          binRel = normalize(path.relative(bgDir, binAbs));
+        }
+      }
       out.push(`\t.incbin "${binRel}"`);
       continue;
     }
@@ -1797,19 +1857,44 @@ function patchHt32OpCFromAsm(cContent: string, sContent: string, cName: string):
   return result;
 }
 
+function buildSiblingBinMap(bgDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  let entries: import('fs').Dirent[] = [];
+  try { entries = fs.readdirSync(path.dirname(bgDir), { withFileTypes: true }); } catch { return map; }
+  const bgParentDir = path.dirname(bgDir);
+  for (const d of entries) {
+    if (!d.isDirectory()) continue;
+    const sibDir = path.join(bgParentDir, d.name);
+    if (path.resolve(sibDir) === path.resolve(bgDir)) continue;
+    try {
+      if (!fs.existsSync(path.join(sibDir, 'project.meta.json'))) continue;
+      if (!fs.existsSync(path.join(sibDir, 'project.settings.json'))) continue;
+      const meta = readProjectSettings(sibDir);
+      if (meta.targetName) {
+        const binAbs = path.join(bgParentDir, d.name, 'build', meta.targetName + '.bin');
+        map.set(meta.targetName.toLowerCase(), normalize(path.relative(bgDir, binAbs)));
+      }
+    } catch { /* skip this sibling */ }
+  }
+  return map;
+}
+
 function handleKeilAsm(
   relPath: string,
   projectRoot: string,
   templateRoot: string | undefined,
   buildGenRoot: string,
   gnuArmRoot?: string,   // 新版: .s 寫到 GNU_ARM/；未提供時 fallback 到 buildGenRoot
-  extPath?: string       // extension root for bundled template fallback
+  extPath?: string,      // extension root for bundled template fallback
+  warnings?: ConversionWarning[],
+  siblingBinMap?: Map<string, string>  // pre-built by caller (extractProjectInfo) — avoids per-.s rebuilds
 ): string | null {
-  const normRel = relPath.replace(/\\/g, '/');
-  const base    = path.basename(normRel).toLowerCase();
-  const keilAbs = path.join(projectRoot, normRel);
+  const normRel      = relPath.replace(/\\/g, '/');
+  const base         = path.basename(normRel).toLowerCase();
+  const keilAbs      = path.join(projectRoot, normRel);
   // .s 輸出目錄: 新版用 GNU_ARM/，舊版 fallback 到 build-gen/
-  const gnuRoot = gnuArmRoot ?? buildGenRoot;
+  const gnuRoot      = gnuArmRoot ?? buildGenRoot;
+  const effectiveSibMap = siblingBinMap ?? buildSiblingBinMap(buildGenRoot);
 
   // 規則 1: startup_xxxxxxxx_nn[_suffix].s
   //   → 優先用 template 的 GCC 版（已驗證 + Stack/Heap sync）
@@ -1844,7 +1929,7 @@ function handleKeilAsm(
         if (hasInclude) {
           // Keil source has INCLUDE directives — template cannot preserve them; use keil2gnu
           logInfo(`handleKeilAsm: keil2gnu() ${base} (INCLUDE directives present, template skipped)`);
-          const converted = injectStartupInit(keil2gnu(keilSrc, path.dirname(keilAbs), gnuRoot));
+          const converted = injectStartupInit(keil2gnu(keilSrc, path.dirname(keilAbs), gnuRoot, buildGenRoot, projectRoot, effectiveSibMap, new Set(), warnings));
           fs.writeFileSync(gccDst, converted, 'utf8');
         } else {
           // Template 存在且無 INCLUDE：用 syncStackHeap 複製並同步 Keil 的 Stack/Heap 大小
@@ -1859,7 +1944,7 @@ function handleKeilAsm(
       // Fallback：找不到對應 template，才退回 keil2gnu() 轉換
       logInfo(`handleKeilAsm: keil2gnu() ${base} (no template available)`);
       const converted = injectStartupInit(
-        keil2gnu(fs.readFileSync(keilAbs, 'utf8'), path.dirname(keilAbs), gnuRoot)
+        keil2gnu(fs.readFileSync(keilAbs, 'utf8'), path.dirname(keilAbs), gnuRoot, buildGenRoot, projectRoot, effectiveSibMap, new Set(), warnings)
       );
       fs.writeFileSync(gccDst, converted, 'utf8');
     } else {
@@ -1919,12 +2004,9 @@ function handleKeilAsm(
     const gccName = path.basename(normRel, '.s') + '_gcc.s';
     const gccDst  = path.join(gnuRoot, gccName);
     logInfo(`handleKeilAsm: keil2gnu() ${base} → ${gccName}`);
-    // Keil armasm resolves INCBIN/INCLUDE paths relative to the source file's own directory.
-    // GAS .incbin is relative to make CWD (Project_xxx/); since GNU_ARM/ and Project_xxx/ are
-    // sibling directories at the same depth, path.relative(gnuRoot, binAbs) produces a path
-    // that is equally valid from the make CWD. Pass the .s file's directory as srcDir so that
-    // INCBIN paths (e.g. images\Loader.bin next to maker.s) resolve to the correct absolute path.
-    let converted = keil2gnu(fs.readFileSync(keilAbs, 'utf8'), path.dirname(keilAbs), gnuRoot);
+    // srcDir = .s file's own dir (for INCLUDE); incbinSrcDir = projectRoot (uvprojx dir, for INCBIN).
+    // Keil armasm anchors INCBIN at the uvprojx directory, not the .s file's directory.
+    let converted = keil2gnu(fs.readFileSync(keilAbs, 'utf8'), path.dirname(keilAbs), gnuRoot, buildGenRoot, projectRoot, effectiveSibMap, new Set(), warnings);
     // startup_xxx.s（無數字 suffix）同樣需要注入 .data/.bss 初始化
     if (/^startup_/i.test(base)) {
       converted = injectStartupInit(converted);
@@ -2177,7 +2259,7 @@ function extractOcrRvctMap(firstTarget: any): Map<number, FileRomOption> {
   return map;
 }
 
-function extractProjectInfo(doc: any, projDir: string, fallbackName: string, buildGenRoot: string, extPath?: string, gnuArmRoot?: string): Extracted {
+function extractProjectInfo(doc: any, projDir: string, fallbackName: string, buildGenRoot: string, extPath?: string, gnuArmRoot?: string, warnings?: ConversionWarning[]): Extracted {
   const projectName =
     doc?.Project?.TargetCommonOption?.CommonProperty?.ProjectName ??
     doc?.Project?.Information?.Name ??
@@ -2201,6 +2283,7 @@ function extractProjectInfo(doc: any, projDir: string, fallbackName: string, bui
   const groups: Record<string, string[]> = {};
   const prebuiltWarnings: string[] = [];
   const dirListingCache = new Map<string, string[]>();
+  const siblingBinMap   = buildSiblingBinMap(buildGenRoot);
 
   const toolsetName: string = first?.ToolsetName ?? '';
   const isArmGnu = toolsetName === 'ARM-GNU';
@@ -2236,17 +2319,18 @@ function extractProjectInfo(doc: any, projDir: string, fallbackName: string, bui
       // ★ 偵測 Keil 預編譯二進位（.o/.lib/.a）— GNU toolchain 無法使用
       const ext = path.extname(rel).toLowerCase();
       if (ext === '.o' || ext === '.lib' || ext === '.a') {
-        // xxxx_keil.lib → 自動尋找同目錄下的 xxxx_gnu.a
+        // xxxx_keil.lib → 自動尋找同目錄下的 xxxx_gnu.a，找不到再找 xxxx_iar.a
         if (ext === '.lib' && /[-_]keil$/i.test(path.basename(rel, '.lib'))) {
-          const gnuBase   = path.basename(rel, '.lib').replace(/[-_]keil$/i, '_gnu');
-          const targetName = (gnuBase + '.a').toLowerCase();
-          const dir        = path.dirname(abs);
+          const base = path.basename(rel, '.lib').replace(/[-_]keil$/i, '');
+          const dir  = path.dirname(abs);
           if (!dirListingCache.has(dir)) {
             dirListingCache.set(dir, fs.existsSync(dir)
               ? fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name)
               : []);
           }
-          const actualFile = dirListingCache.get(dir)!.find(f => f.toLowerCase() === targetName) ?? null;
+          const listing = dirListingCache.get(dir)!;
+          const candidates = [`${base}_gnu.a`, `${base}_iar.a`];
+          const actualFile = candidates.map(c => listing.find(f => f.toLowerCase() === c.toLowerCase())).find(Boolean) ?? null;
           if (actualFile) {
             const gnuAbs = path.join(dir, actualFile);
             const gnuRel = normalize(path.relative(projDir, gnuAbs));
@@ -2280,7 +2364,7 @@ function extractProjectInfo(doc: any, projDir: string, fallbackName: string, bui
           finalRel = normalize(path.relative(projDir, destAbs));
         } else {
           // FWLib GNU_ARM template → GNU_ARM/；找不到時 fallback 到 bundled templates/{familyTag}/GNU_ARM/
-          const replaced = handleKeilAsm(rel, projDir, templateRoot, buildGenRoot, gnuArmRoot, extPath);
+          const replaced = handleKeilAsm(rel, projDir, templateRoot, buildGenRoot, gnuArmRoot, extPath, warnings, siblingBinMap);
           if (replaced) {
             finalRel = replaced;
           }

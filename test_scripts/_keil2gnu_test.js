@@ -52,7 +52,7 @@ for (const keilFile of testFiles) {
   }
   try {
     const keilText = fs.readFileSync(keilFile, 'utf8');
-    let result = keil2gnu(keilText, path.dirname(keilFile), outDir);
+    let result = keil2gnu(keilText, path.dirname(keilFile), outDir, outDir);
     result = injectStartupInit(result);
 
     const baseName = path.basename(keilFile, '.s') + '_gcc.s';

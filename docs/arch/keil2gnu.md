@@ -37,7 +37,84 @@
 | `ENDP` | 移除 | 函式結束標記 |
 | `END` | 移除 | 檔案結束標記 |
 | `INCLUDE file` | `.include "file_gcc.s"` | 引入另一個組語檔（遞迴轉換後存 `_gcc.s`） |
-| `INCBIN file` | `.incbin "file"` | 嵌入二進位檔；`.axf.bin` 自動對應 sibling GCC 輸出 |
+| `INCBIN file` | `.incbin "file"` | 嵌入二進位檔；路徑規則見「INCBIN 路徑解析」 |
+
+## INCBIN 路徑解析
+
+**Keil armasm**：以 **projDir（.uvprojx 所在目錄）** 為 CWD 解析 INCBIN 路徑。  
+`.s` 檔若在 projDir 外（如 `IAP_SPI_Host/target_ap.s`），其 INCBIN 路徑仍以 projDir 為基準，而非 `.s` 本身的目錄。  
+`keil2gnu()` 的 `incbinSrcDir` 因此設為 **projDir**（`srcDir` 仍為 .s 自身目錄，供 INCLUDE 使用）。
+
+**GAS `.incbin`**：以 **make CWD（bgDir）** 解析路徑。  
+純檔名（如 `version.txt`）：GAS 在 bgDir 下找，找不到 → 透過 ASFLAGS 的 `-I../GNU_ARM`（`$(INCS)`）在 GNU_ARM/ 找到。  
+Rule 3 copy 到 GNU_ARM/ 後，bare filename 即可透過此 `-I` 找到。  
+相對路徑（如 `../../xxx`）：由 keil2gnu 以 `path.relative(bgDir, binAbs)` 計算，對 GAS 而言正確。
+
+### 優先順序（由高到低）
+
+| 情況 | 判斷 | 輸出路徑 |
+|------|------|---------|
+| `xxx.bin` / `xxx.axf.bin` — 找到 sibling build-gen | 轉換前由 `extractProjectInfo` 掃 HT32_VSCode/ 下所有子目錄（排除 bgDir 自身），讀各自的 `project.settings.json`，以 `targetName` 欄位（大小寫不分）比對 stem；結果 cache 在 `siblingBinMap` | sibling 的 `build/xxx.bin`（相對 bgDir）；不檢查 build output 是否已存在 |
+| `xxx.bin` — 找不到 sibling（靜態/bat 產生的 bin） | fallback | `path.relative(bgDir, binAbs)` |
+| `xxx.axf.bin` — 找不到 sibling | fallback，strip `.axf` 並保留目錄前綴 | `path.relative(bgDir, dir(binAbs)/xxx.bin)` |
+| 非 `.bin`，在 Keil 專案目錄下（`path.relative(incbinSrcDir, binAbs)` 不以 `..` 開頭）且**存在** | `!relFromSrc.startsWith('..')` && `existsSync` | copy 到 `outDir/`（GNU_ARM/），使用純檔名；GAS 透過 `-I../GNU_ARM`（ASFLAGS）找到 |
+| 非 `.bin`，在 Keil 專案目錄**外**，或不存在（bat 後產生） | 其他情況 | `path.relative(bgDir, binAbs)`；不發 warning |
+
+### 路徑計算公式
+
+```
+binAbs = path.resolve(incbinSrcDir, rawBin)  // incbinSrcDir = projDir（uvprojx 所在目錄）
+binRel = path.relative(bgDir, binAbs)        // bgDir = make CWD（Project_xxx/）
+```
+
+GAS `.incbin "binRel"` 在 make 執行時以 **make CWD = bgDir** 解析，與計算基準一致。  
+純檔名（Rule 3）則依賴 ASFLAGS 的 `-I../GNU_ARM` 在 GNU_ARM/ 中找到 copy 過來的檔案。
+
+### keil2gnu() 參數對應
+
+| 參數 | 傳入值 | 用途 |
+|------|--------|------|
+| `srcDir` | `.s` 自身目錄（`path.dirname(keilAbs)`） | INCLUDE 路徑解析 |
+| `incbinSrcDir` | projDir（`projectRoot`） | INCBIN 路徑解析 |
+| `bgDir` | make CWD（`buildGenRoot`） | .incbin 輸出路徑基準 |
+| `siblingBinMap` | 由 `extractProjectInfo` 建立一次，透過 `handleKeilAsm` 傳入 | Rule 1/2 sibling 比對 |
+
+### 具體範例：target_ap.s
+
+```
+IAP_SPI/
+├── IAP_SPI_Host/
+│   ├── MDK_ARMv5/Project_52352.uvprojx   ← projDir = MDK_ARMv5/（incbinSrcDir）
+│   ├── target_ap.s                        ← .s 檔在 projDir 外（srcDir = IAP_SPI_Host/）
+│   └── HT32_VSCode/
+│       ├── GNU_ARM/                       ← outDir
+│       └── Project_52352/                 ← bgDir（make CWD）
+│           └── Makefile
+└── IAP_SPI_Slave/
+    └── Tools/AP_52352_Encrypt.bin         ← 目標 bin
+```
+
+```
+rawBin       = "../../IAP_SPI_Slave/Tools/AP_52352_Encrypt.bin"  （.s 檔內容）
+
+incbinSrcDir = MDK_ARMv5/                  （projDir，Keil armasm CWD）
+binAbs       = MDK_ARMv5/../../IAP_SPI_Slave/Tools/AP_52352_Encrypt.bin
+             = IAP_SPI/IAP_SPI_Slave/Tools/AP_52352_Encrypt.bin
+
+bgDir  = HT32_VSCode/Project_52352/
+binRel = path.relative(bgDir, binAbs)
+       = ../../../IAP_SPI_Slave/Tools/AP_52352_Encrypt.bin   ← 3層
+
+make CWD = HT32_VSCode/Project_52352/
+驗證：../../.. from Project_52352/ → IAP_SPI/  → IAP_SPI_Slave/Tools/...  ✓
+```
+
+> **錯誤情境（若誤用 srcDir 當 incbinSrcDir）**：  
+> `incbinSrcDir = IAP_SPI_Host/`（.s 自身目錄，錯誤）  
+> `binAbs = IAP_SPI_Host/../../IAP_SPI_Slave/... = application/IAP_SPI_Slave/...`（不存在）  
+> `binRel = ../../../../IAP_SPI_Slave/...`（4 層，錯誤）
+
+---
 
 ## 條件組譯
 
