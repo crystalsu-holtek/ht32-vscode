@@ -624,7 +624,8 @@ export async function uv2make(opts: Uv2MakeOptions): Promise<Uv2MakeResult> {
   const _existingSettings = readProjectSettings(outDirAbs);
   writeProjectSettings(outDirAbs, {
     ..._existingSettings,
-    extraCFlags: _existingSettings.extraCFlags || '-std=gnu11',
+    extraCFlags:   _existingSettings.extraCFlags || '-std=gnu11',
+    convertOrigin: 'uv',
     mcu:        buildMeta.mcu,
     fpu:        buildMeta.fpu || 'none',
     floatAbi:   buildMeta.floatAbi ?? 'soft',

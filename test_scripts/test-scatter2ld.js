@@ -336,6 +336,54 @@ run('template mode: missing *(.text) still inserts obj lines in .data', () => {
     'ram exec objs should still be inserted in .data even when .text patch fails');
 });
 
+// ── Case 8: binary embed region (binarySects) ───────────────────
+const SCT_BINARY_EMBED = `
+LR_IROM1 0x00000000 0x00080000
+{
+  FLASH +0 0x00040000
+  {
+    RESET (+RO, +FIRST)
+    .ANY (+RO)
+  }
+  IAP_REGION 0x00040000 0x00010000
+  {
+    iap.o (IAP, +FIRST)
+  }
+  RAM 0x20000000 0x00008000
+  {
+    .ANY (+RW +ZI)
+  }
+}`;
+
+run('binary embed: _CODE_SIZE_START / _CODE_SIZE_END symbols emitted', () => {
+  const { ld } = scatter2ld(SCT_BINARY_EMBED);
+  assert(ld.includes('IAP_REGION_CODE_SIZE_START = .;'),
+    'should emit _CODE_SIZE_START symbol');
+  assert(ld.includes('IAP_REGION_CODE_SIZE_END = .;'),
+    'should emit _CODE_SIZE_END symbol');
+});
+
+run('binary embed: ALIGN(4) wraps KEEP lines', () => {
+  const { ld } = scatter2ld(SCT_BINARY_EMBED);
+  const startIdx = ld.indexOf('IAP_REGION_CODE_SIZE_START = .;');
+  const endIdx   = ld.indexOf('IAP_REGION_CODE_SIZE_END = .;');
+  const keepIdx  = ld.indexOf('KEEP(*(.iap))');  // section name is lowercased
+  assert(startIdx !== -1, 'CODE_SIZE_START must be present');
+  assert(keepIdx  > startIdx, 'KEEP must come after CODE_SIZE_START');
+  assert(endIdx   > keepIdx,  'CODE_SIZE_END must come after KEEP');
+});
+
+run('binary embed: KEEP entries generated for section', () => {
+  const { ld } = scatter2ld(SCT_BINARY_EMBED);
+  assert(ld.includes('KEEP(*(.iap))'),  'should include KEEP(*(.iap))');   // lowercased by extractObjSectionNames
+  assert(ld.includes('KEEP(*(.iap*))'), 'should include KEEP(*(.iap*))');
+});
+
+run('binary embed: region placed in MEMORY block', () => {
+  const { ld } = scatter2ld(SCT_BINARY_EMBED);
+  assert(ld.includes('ORIGIN = 0x00040000'), 'IAP_REGION origin should be in MEMORY');
+});
+
 // ─────────────────────────────────────────────────────────────────
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

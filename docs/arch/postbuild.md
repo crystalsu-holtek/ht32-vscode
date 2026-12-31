@@ -161,7 +161,9 @@ Convert 時，若 bat 路徑位於**來源專案目錄**（uV：`MDK_ARMv5/`；H
 
 ## AfterBuild Sync（`syncAfterBuildBats()`）
 
-**Convert uV / HT32-IDE 完成後**（`runAfterBuildSync()`），對 `postBuildCmd` 指向的 bat 進行版本比對：
+**Convert uV / HT32-IDE 完成後**（`runAfterBuildSync()`），對 `postBuildCmd` 指向的 bat 進行版本比對。
+
+`runAfterBuildSync` 從 `project.settings.json` 讀取 `convertOrigin`（由 `uv2make` 寫入 `'uv'`，`ht32ide2make` 寫入 `'ht32ide'`），連同 `targetName` / `deviceName` 一起傳給 `syncAfterBuildBats`，供 vsc block derive 判斷來源工具鏈：
 
 | 情況 | 動作 |
 |------|------|
@@ -172,7 +174,9 @@ Convert 時，若 bat 路徑位於**來源專案目錄**（uV：`MDK_ARMv5/`；H
 
 **使用者自訂區段遷移**（bat 被 bundle 取代時）：
 
-- `USER_SYNC_KEYS`（`syncBatUserKeys()`）：`APSEQ`、`BIN_OFFSET` 等固定 key 的 `SET` 值從舊 bat 帶入新 bat
+- `USER_SYNC_KEYS`（`syncBatUserKeys()`）：`APSEQ`、`BIN_OFFSET` 等固定 key 的全域 `SET` 值從舊 bat 帶入新 bat
+- **per-mode IF block 同步**（`syncModeBlockKeys()`）：針對每個模式區塊（`keil`、`keilgnu`、`ht32ide`、`iar`、`em4`、`vsc`）以 `applyModeBlockBody()` 動態掃描舊 bat 該區塊所有 `SET KEY=VALUE`；新 bat 有同名 key 則替換，無則丟棄；新 bat 有而舊 bat 無則保留 bundle 預設值
+- **vsc block derive**（舊 bat 無 `vsc` 區塊時）：以 bundle 的 vsc 預設值為基礎，僅針對 `VSC_CARRY_KEYS` 中明列的 key 從來源 block 帶值，其餘保留 bundle 預設。來源 block 與 vsc block 的路徑深度不同，各 key 依規則轉換（見下表）；`VSC_FROM_KEIL` / `VSC_FROM_HT32IDE` 再套用格式差異覆寫
 - `REM ADD_YOUR_CODE_HERE` 區塊（`migrateAddYourCodeBlock()`）：bundle 新版該區塊為空、舊 bat 有自訂 code 時，原樣複製至新 bat，並在開頭插入 `REM [Migrated from previous version - please verify paths]` 提示；不做路徑自動修正
 
 **Sibling bat 掃描**：primary bat 目錄下若有其他屬於 bundle 的 bat（`DFUmaker_combo.bat`、`srec_make_combo.bat`），  
@@ -335,10 +339,11 @@ popd
 
 **設定值遷移規則**：
 
-遷移分兩個來源：
+遷移分三個層次：
 
 1. **`syncBatUserKeys()`**：對 `USER_SYNC_KEYS` 中的 key，若舊 bat 存在該 key 則帶原值；不存在則保留 combo 預設值。
-2. **`legacyOverrides`**：針對語意不相容或需特殊偵測的 key，獨立處理。
+2. **`syncModeBlockKeys()`**（`syncBatUserKeys` 內部呼叫）：per-mode IF block 同步（見上方 AfterBuild Sync 說明）；`projectOrigin` 來自 `project.settings.json` 的 `convertOrigin` 欄位，經 `syncAfterBuildBats` 傳入。
+3. **`legacyOverrides`**：針對語意不相容或需特殊偵測的 key，獨立處理。
 
 - `APSEQ`：`syncBatUserKeys` 讀原值；v01 無此 key → `legacyOverrides` 強制 `=3`（IAP 結構第三段為 AP）
 - `APSAVE_ENDADDR`：v01–v12 無此 key → `legacyOverrides` 強制 `=1`；v13+ 有原值 → `syncBatUserKeys` 帶原值
@@ -346,6 +351,52 @@ popd
 - `AP_ENCRYPT`：舊 bat 無此 key 但含 `HTEncrypt32.exe` → `legacyOverrides` 設 `=1`；有此 key → `syncBatUserKeys` 帶原值（v05–v12 inline 呼叫無旗標；v13+ 已有旗標）
 - `BIN_OFFSET`、`CMP_RESULT`、`SHOW_CRC_CHECK_MSG`、`AP_TPMAKER`、`AP_SINGLE_BIN`、`CRC32`：`syncBatUserKeys` 讀原值；不存在則保留 combo 預設
 - `CRC32`：舊版只有 CRC16，無此 key，combo 預設 `=0`（CRC16）行為一致，不需特別處理
+
+**vsc block derive — 詳細規則**：
+
+舊 bat 無 `vsc` block 時，以下三步依序處理：
+
+**Step 1 — `VSC_CARRY_KEYS`（使用者自訂值帶入）**
+
+從來源 block 帶出指定 key 的值，依路徑語意做深度換算後寫入 vsc block。
+其餘 key 一律保留 bundle vsc 預設值（不複製來源 block）。
+
+| key | fpRelative | 說明 |
+|-----|-----------|------|
+| `TOOL_PATH` | 否（CWD 相對） | 使用者可能有非標準工具路徑；CWD 深度換算 |
+| `OUT_FILE_CRC_BIN` | **是**（IN_FULL_PATH 相對） | 使用者可能指定自訂輸出路徑；IN_FULL_PATH 深度換算 |
+| `OUT_FILE_CRC_HEX` | **是**（IN_FULL_PATH 相對） | 使用者可能改 HEX 輸出檔名；IN_FULL_PATH 深度換算 |
+
+路徑深度換算（`..` 開頭的值）：
+
+| 轉換方向 | 參考點深度（from wsParent） | `..` 數量變化範例 |
+|---------|--------------------------|-----------------|
+| keil CWD | 1（`MDK_ARMv5`） | — |
+| ht32ide CWD | 3（`HT32-IDE\Project\HT32`） | — |
+| vsc CWD | 1（`HT32_VSCode`） | — |
+| keil `IN_FULL_PATH`（`fpRelative`） | 1+2+objDepth（`.\HT32\<IC>\AP\Obj` = **5**） | 5 dots → 3 dots |
+| ht32ide `IN_FULL_PATH`（`fpRelative`） | 3+0（`IN_FULL_PATH=.` = **3**） | 3 dots → 3 dots（不變） |
+| vsc `IN_FULL_PATH`（`fpRelative`） | 1+1+objDepth（`Project_<IC>\build` = **3**） | — |
+
+非 `..` 開頭但含路徑分隔符的舊格式（如 `AP.axf.bin\AP_CRC.bin`）→ 只保留檔名。
+
+**Step 2 — `VSC_FROM_KEIL` / `VSC_FROM_HT32IDE`（格式差異固定覆寫）**
+
+`VSC_FROM_KEIL`（來源 `keil` block 時）：
+
+| key | 覆寫值 | 說明 |
+|-----|--------|------|
+| `IN_OBJ_PATH` | `build` | Keil 為 `AP\Obj`，VSCode 輸出在 `build\` |
+| `IN_FILE_AXFELF` | `%VAR_OUTPUT_NAME%.elf` | Keil 為 `.axf`，GCC 輸出 `.elf` |
+| `IN_FILE_BIN` | `AP.bin` | 預設 bin 名稱 |
+
+`VSC_FROM_HT32IDE`（來源 `ht32ide` block 時）：
+
+| key | 覆寫值 | 說明 |
+|-----|--------|------|
+| `IN_OBJ_PATH` | `build` | HT32-IDE 輸出目錄為 `HT32`，VSCode 為 `build` |
+
+其他 key（`IN_PROJECT_PATH`、`MID_NAME`、`IN_FILE_HEX`、`LOAD_IAP_FILE` 等）一律保留 bundle vsc 預設，不從來源 block 帶過來。
 
 **通知**：有發生遷移時，改用 `showWarningMessage` 提示使用者對照 `.bak` 確認自訂內容是否正確遷移。
 
@@ -422,8 +473,14 @@ Post-Build task 的 `cwd` 固定為 `${workspaceFolder}`（= `HT32_VSCode/`）�
 | `buildHt32IdePostBuildCmd()` | `ht32ide2make.ts` | HT32-IDE CDT 變數替換 + bat 路徑轉絕對 |
 | `resolveHt32IdePostBuildPath()` | `ht32ide2make.ts` | 絕對 bat 路徑 → wsRoot-relative（含 relocate） |
 | `wrapPostBuildCmd()` | `ht32-project-assistant-for-vs-code.ts` | .bat 自動加 `cmd /c` |
-| `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync；傳 `targetName` / `deviceName` |
-| `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `createSrecMakeVscodeBat` |
+| `runAfterBuildSync()` | `ht32-project-assistant-for-vs-code.ts` | convert 完成後呼叫，讀取所有 bgDir 的 postBuildCmd 並執行 sync；傳 `targetName` / `deviceName` / `convertOrigin` |
+| `syncAfterBuildBats(cmd, wsRoot, extPath, targetName?, deviceName?, projectOrigin?, bgDir?, writtenBats?)` | `afterbuildSync.ts` | 版本比對、更新、sibling 掃描；Case 1 時呼叫 `createSrecMakeVscodeBat`；`bgDir` 傳入時 patch vsc 路徑；`writtenBats` Set 防止多 bgDir 間的 sibling 重複寫入（first-wins） |
+| `syncBatUserKeys(oldContent, newContent, projectOrigin?)` | `afterbuildSync.ts` | 全域 USER_SYNC_KEYS 替換 + 呼叫 `syncModeBlockKeys` |
+| `syncModeBlockKeys(oldContent, newContent, projectOrigin?)` | `afterbuildSync.ts` | 逐一掃描每個模式區塊的 SET key 動態替換；舊 bat 無 vsc block 時依 `projectOrigin` derive |
+| `applyModeBlockBody(srcBody, destBody)` | `afterbuildSync.ts` | 純函式：掃描 srcBody 所有 SET key，在 destBody 中有對應 key 則替換值 |
+| `extractFirstModeBlockBody(content, mode)` | `afterbuildSync.ts` | 擷取第一個 `IF %VAR_MODE% EQU <mode>` 區塊的 body（`(` 與 `)` 之間）|
+| `patchVscInFullPath(content, buildRelPath)` | `afterbuildSync.ts` | vsc Prepare 區塊的 `SET "IN_FULL_PATH=..."` 替換為 literal 路徑（quoted 形式獨有，keil/ht32ide 的 unquoted 不受影響）|
+| `patchVscFindPrePost(content, bgDirName, deviceName)` | `afterbuildSync.ts` | vsc `FIND_PRE` / `FIND_POST` 替換為 literal 值；支援兩段式（`srec_make_combo.bat`）與三段式（`afterbuild_ap.bat`、`afterbuild_iap.bat`，含 `& SET "FIND_EXT=..."`）；IC name 不在目錄名中時不做修改 |
 | `createSrecMakeVscodeBat(srcBatAbs, targetName, deviceName?, wsRoot?)` | `afterbuildSync.ts` | 讀 `srec_make.bat` → patch → 寫成 `srec_make_vscode.bat`；原檔不動 |
 | `patchSrecMakeBat(content, targetName, deviceName?, wsRoot?)` | `afterbuildSync.ts` | 純函式，對 bat 內容套用 9 Groups 規則；`wsRoot` 傳入時即時 scan `Project_*` 目錄供 mapDir 對應 |
 | `migrateAddYourCodeBlock(oldContent, newContent)` | `afterbuildSync.ts` | 舊 bat ADD_YOUR_CODE_HERE 區塊 → 新 bat（新 bat 該區塊為空時才搬） |

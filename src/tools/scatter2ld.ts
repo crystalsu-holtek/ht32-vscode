@@ -421,7 +421,7 @@ function buildFromTemplate(
     const sects = r.binarySects!;
     const sectLines = sects.map(s => `    KEEP(*(.${s}))\n    KEEP(*(.${s}*))`).join('\n');
     rxSectParts.push(
-      `  /* Binary-embed region "${r.ldName}" at ${hex(r.origin)} */\n  .${sects[0]} :\n  {\n${sectLines}\n  } >${r.ldName}`
+      `  /* Binary-embed region "${r.ldName}" at ${hex(r.origin)} */\n  .${sects[0]} :\n  {\n    . = ALIGN(4);\n    ${r.ldName}_CODE_SIZE_START = .;\n${sectLines}\n    . = ALIGN(4);\n    ${r.ldName}_CODE_SIZE_END = .;\n  } >${r.ldName}`
     );
   }
   for (const r of bareObjRxRegions) {
@@ -698,7 +698,7 @@ SECTIONS
 ${binarySectRegions.map(r => {
   const sects = r.binarySects!;
   const sectLines = sects.map(s => `    KEEP(*(.${s}))\n    KEEP(*(.${s}*))`).join('\n');
-  return `  /* Binary-embed region "${r.ldName}" at ${hex(r.origin)} */\n  .${sects[0]} :\n  {\n${sectLines}\n  } >${r.ldName}\n`;
+  return `  /* Binary-embed region "${r.ldName}" at ${hex(r.origin)} */\n  .${sects[0]} :\n  {\n    . = ALIGN(4);\n    ${r.ldName}_CODE_SIZE_START = .;\n${sectLines}\n    . = ALIGN(4);\n    ${r.ldName}_CODE_SIZE_END = .;\n  } >${r.ldName}\n`;
 }).join('\n')}
 ${bareObjRxRegions.map(r => {
   const sectName = r.ldName.toLowerCase().replace(/[^a-z0-9_]/g, '_');

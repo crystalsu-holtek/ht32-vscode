@@ -542,6 +542,11 @@
           "command": "ht32.openRecentProjectMenu",
           "when": "view == ht32ProjectView && ht32.hasRecent",
           "group": "1_project@3"
+        },
+        {
+          "command": "ht32.openReadme",
+          "when": "view == ht32ProjectView",
+          "group": "0_readme@1"
         }
       ]
     },

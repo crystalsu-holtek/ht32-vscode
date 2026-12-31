@@ -11,7 +11,7 @@ import { openSettingsPanel, AutoLoaderEntry, readProjectSettings, writeProjectSe
 import { openCreateProjectPanel, generateProjectFiles } from './tools/createProject';
 import { generateMakefile, buildProjectMeta, generateLinkerScript, patchStartupFiles, writeHt32IdeLists, resolveHt32IdePostBuildPath, convertHt32IdeProject, computeHt32IdeVsDir, Ht32IdeConvertProjectResult } from './tools/ht32ide2make';
 import { StackAnalysisProvider, StackAnalysisTrackerFactory } from './tools/stackAnalysisProvider';
-import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList, pathEq } from './tools/utils';
+import { semverCmp, writeProjectLists, resolveInclude, parseIncludesList, pathEq, pathStartsWith } from './tools/utils';
 import { syncAfterBuildBats } from './tools/afterbuildSync';
 import { getDbgCtrlMap, lookupDbgCtrl, buildDbgCtrlCmds, buildGdbRmwCmds, DbgCtrlWriteCmd } from './tools/dbgCtrlConfig';
 import { writeCodeWorkspace } from './tools/codeWorkspace';
@@ -3063,15 +3063,26 @@ async function convertUvision(ctx: vscode.ExtensionContext, tree: ProjectTreePro
 
   // ── 步驟 1.6：若 HT32_VSCode 已存在，詢問是否覆蓋 ──
   const ht32vsDirUv = bgParent(wsOpenRoot);
+  let deletedExistingDirUv = false;
   if (fs.existsSync(ht32vsDirUv)) {
+    const liveRoot   = currentWsRoot();
+    const isOpenHere = !!liveRoot && pathStartsWith(liveRoot, ht32vsDirUv);
+    if (isOpenHere) {
+      await vscode.window.showErrorMessage(
+        vscode.l10n.t('"{0}" is currently open in VS Code. Close this workspace first, then run Convert again.', ht32vsDirUv),
+        { modal: true }
+      );
+      return;
+    }
     const continueLabel = vscode.l10n.t('Continue');
     const answer = await vscode.window.showWarningMessage(
-      vscode.l10n.t('"{0}" already exists. The folder will be deleted and recreated. Continue?', ht32vsDirUv),
+      vscode.l10n.t('"{0}" already exists and will be deleted. Continue?', ht32vsDirUv),
       { modal: true },
       continueLabel
     );
     if (answer !== continueLabel) return;
     fs.rmSync(ht32vsDirUv, { recursive: true, force: true });
+    deletedExistingDirUv = true;
   }
 
   // ── 步驟 2：執行轉換（帶 progress notification）──
@@ -3207,7 +3218,7 @@ async function convertUvision(ctx: vscode.ExtensionContext, tree: ProjectTreePro
     applyConvertDiagnostics(allConvertWarnings);
     const _curRoot2 = currentWsRoot();
     const wsFilePathUv = uvProjFile.replace(/\.ht32vs$/, '.code-workspace');
-    const needsReload2 = !_curRoot2 || !pathEq(_curRoot2, wsOpenRoot)
+    const needsReload2 = deletedExistingDirUv || !_curRoot2 || !pathEq(_curRoot2, wsOpenRoot)
       || !vscode.workspace.workspaceFile
       || !pathEq(vscode.workspace.workspaceFile.fsPath, wsFilePathUv);
     const hasAnyDiag2 = allPrebuiltWarnings.length > 0 || allConvertWarnings.length > 0;
@@ -3300,17 +3311,30 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
 
   // 若 HT32_VSCode 已存在，在關閉編輯器之前詢問使用者（讓使用者可以無損取消）。
   // 多個 projectDir 可能共用同一個 HT32_VSCode（AP + IAP），dedup 後只問一次。
+  let deletedExistingDirIde = false;
   try {
     const existingVsDirs = [...new Set(projectDirs.map(computeHt32IdeVsDir))].filter(d => fs.existsSync(d));
     if (existingVsDirs.length > 0) {
+      const liveRoot = currentWsRoot();
+      const openDir  = existingVsDirs.find(d => !!liveRoot && pathStartsWith(liveRoot, d));
+      if (openDir) {
+        await vscode.window.showErrorMessage(
+          vscode.l10n.t('"{0}" is currently open in VS Code. Close this workspace first, then run Convert again.', openDir),
+          { modal: true }
+        );
+        return;
+      }
       const continueLabel = vscode.l10n.t('Continue');
       const answer = await vscode.window.showWarningMessage(
-        vscode.l10n.t('"{0}" already exists. The folder will be deleted and recreated. Continue?', existingVsDirs[0]),
+        existingVsDirs.length === 1
+          ? vscode.l10n.t('"{0}" already exists and will be deleted. Continue?', existingVsDirs[0])
+          : vscode.l10n.t('The following {0} folders will be deleted and recreated:\n{1}\nContinue?', existingVsDirs.length, existingVsDirs.join('\n')),
         { modal: true },
         continueLabel
       );
       if (answer !== continueLabel) return;
       for (const d of existingVsDirs) fs.rmSync(d, { recursive: true, force: true });
+      deletedExistingDirIde = true;
     }
   } catch { /* 推算失敗就跳過確認，讓後續 convert 正常報錯 */ }
 
@@ -3407,7 +3431,7 @@ async function convertHt32Ide(ctx: vscode.ExtensionContext, tree: ProjectTreePro
     applyConvertDiagnostics(ideConvertWarnings);
     const _curRoot3 = currentWsRoot();
     const wsFilePathIde = ideProjFile.replace(/\.ht32vs$/, '.code-workspace');
-    const needsReload3 = !_curRoot3 || !pathEq(_curRoot3, ideWsOpenRoot)
+    const needsReload3 = deletedExistingDirIde || !_curRoot3 || !pathEq(_curRoot3, ideWsOpenRoot)
       || !vscode.workspace.workspaceFile
       || !pathEq(vscode.workspace.workspaceFile.fsPath, wsFilePathIde);
     if (ideConvertWarnings.length) {
@@ -4808,13 +4832,14 @@ function runAfterBuildSync(wsRoot: string): ConversionWarning[] {
     : [];
   const batWarnings: ConversionWarning[] = [];
   try {
-    const seen = new Set<string>();
+    const seen        = new Set<string>();
+    const writtenBats = new Set<string>();
     const updatedNames: string[] = [];
     for (const bg of bgDirs) {
       const s = readProjectSettings(path.join(bgParentDir, bg));
       const cmd = s.postBuildCmd?.trim();
       if (!cmd) continue;
-      for (const r of syncAfterBuildBats(cmd, wsRoot, extensionPath, s.targetName, s.deviceName)) {
+      for (const r of syncAfterBuildBats(cmd, wsRoot, extensionPath, s.targetName, s.deviceName, s.convertOrigin, path.join(bgParentDir, bg), writtenBats)) {
         if (seen.has(r.batPath.toLowerCase())) continue;
         seen.add(r.batPath.toLowerCase());
         if (r.message) logInfo(r.message);

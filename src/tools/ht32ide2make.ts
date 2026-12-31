@@ -1319,7 +1319,8 @@ export async function convertHt32IdeProject(
   const effectiveExtraCFlags = _existingSettings.extraCFlags || '-std=gnu11';
   writeProjectSettings(bgDir, {
     ..._existingSettings,
-    extraCFlags: effectiveExtraCFlags,
+    extraCFlags:   effectiveExtraCFlags,
+    convertOrigin: 'ht32ide',
     ...(isFirstConvert ? { openocdDebugLevel: 1 } : {}),
     mcu:               result.armCore,
     targetName:        result.outputName,

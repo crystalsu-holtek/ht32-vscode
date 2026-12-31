@@ -25,11 +25,198 @@ const USER_SYNC_KEYS = [
   'VID_AP', 'PID_AP', 'BIN_FILE',
 ];
 
+const BAT_MODES = ['keil', 'keilgnu', 'ht32ide', 'iar', 'em4', 'vsc'];
+
+/**
+ * Fixed-value overrides for format-different keys when deriving the vsc IF block.
+ * These cover keys whose VALUE FORMAT differs between the toolchain and vsc
+ * (e.g. .axf → .elf, old keil obj path → build/).
+ */
+const VSC_FROM_KEIL: Record<string, string> = {
+  IN_OBJ_PATH:    'build',
+  IN_FILE_AXFELF: '%VAR_OUTPUT_NAME%.elf',
+  IN_FILE_BIN:    'AP.bin',
+};
+const VSC_FROM_HT32IDE: Record<string, string> = {
+  IN_OBJ_PATH: 'build',
+};
+
+/**
+ * Keys explicitly carried from the source-mode block into the derived vsc block.
+ * All other keys keep their bundle vsc defaults (no implicit applyModeBlockBody copy).
+ *
+ * fpRelative: the value is used as "%IN_FULL_PATH%\<VALUE>" inside the bat, so its
+ * ".." prefix must be re-anchored to the vsc IN_FULL_PATH effective depth, not CWD depth.
+ * Old-format paths (containing "\" but not starting "..") are reduced to the filename only.
+ * Simple filenames (no path separator) are carried as-is.
+ *
+ * Add entries here whenever a new user-customisable per-mode key is introduced.
+ */
+const VSC_CARRY_KEYS: Record<string, { fpRelative?: boolean }> = {
+  TOOL_PATH:        {},                // CWD-relative; depth converts automatically (ht32ide 3→1)
+  OUT_FILE_CRC_BIN: { fpRelative: true },
+  OUT_FILE_CRC_HEX: { fpRelative: true },
+};
+
+/**
+ * Adjust the leading ".." count in a relative path when the working directory moves
+ * from srcDepth to dstDepth levels below a common anchor.
+ * Paths that do not start with ".." are returned unchanged.
+ */
+function convertDepthPath(val: string, srcDepth: number, dstDepth: number): string {
+  if (!val.startsWith('..')) return val;
+  const sep = val.includes('/') ? '/' : '\\';
+  const parts = val.split(/[/\\]/);
+  let n = 0;
+  while (n < parts.length && parts[n] === '..') n++;
+  const rest = parts.slice(n);
+  const newN = n - srcDepth + dstDepth;
+  if (newN < 0) return val;
+  return [...Array(newN).fill('..'), ...rest].join(sep);
+}
+
+/** Count non-empty path components, e.g. "AP\\Obj" → 2, "build" → 1. */
+function countPathComponents(p: string): number {
+  return p ? p.split(/[/\\]/).filter(Boolean).length : 0;
+}
+
+/** Extract the body of the first "IF %VAR_MODE% EQU <mode> (\n...\n)" block. */
+function extractFirstModeBlockBody(content: string, mode: string): string | undefined {
+  const re = new RegExp(`IF %VAR_MODE% EQU ${mode}[ \\t(][^\\n]*\\n([\\s\\S]*?)\\n\\)`, 'i');
+  const m = re.exec(content);
+  return m ? m[1] : undefined;
+}
+
+/** Copy all SET keys from srcBody into destBody (keys absent in dest are discarded). */
+function applyModeBlockBody(srcBody: string, destBody: string): string {
+  let result = destBody;
+  const scanRe = /^[ \t]*SET[ \t]+(\w+)[ \t]*=/gim;
+  let sm: RegExpExecArray | null;
+  while ((sm = scanRe.exec(srcBody)) !== null) {
+    const key = sm[1];
+    if (!new RegExp(`^[ \\t]*SET[ \\t]+${key}[ \\t]*=`, 'im').test(result)) continue;
+    const srcMatch = new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=)(.*)$`, 'im').exec(srcBody);
+    if (!srcMatch) continue;
+    result = result.replace(
+      new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=)(.*)$`, 'im'),
+      (_m: string, prefix: string) => `${prefix}${srcMatch[2]}`,
+    );
+  }
+  return result;
+}
+
+/**
+ * Copy SET values inside per-mode IF blocks from oldContent into newContent.
+ * For each mode: scan every SET key in the old block; if the key also exists in
+ * the new block, replace its value; if not, discard it.
+ * Only syncs the first occurrence of each mode block (the Settings section).
+ *
+ * When projectOrigin is provided and old bat has no vsc block, the vsc block is
+ * derived from the keil block (uv origin) or ht32ide block (ht32ide origin).
+ * Only keys listed in VSC_CARRY_KEYS are carried; all others keep bundle vsc defaults.
+ * VSC_FROM_KEIL / VSC_FROM_HT32IDE overrides are applied for format-different keys.
+ */
+export function syncModeBlockKeys(oldContent: string, newContent: string, projectOrigin?: 'uv' | 'ht32ide'): string {
+  const hasCRLF = newContent.includes('\r\n');
+  const oldNorm = oldContent.replace(/\r\n/g, '\n');
+  let result = newContent.replace(/\r\n/g, '\n');
+
+  for (const mode of BAT_MODES) {
+    const oldBody = extractFirstModeBlockBody(oldNorm, mode);
+
+    if (!oldBody) {
+      // vsc block missing from old bat — derive from origin if known
+      if (mode === 'vsc' && projectOrigin) {
+        const srcMode     = projectOrigin === 'uv' ? 'keil' : 'ht32ide';
+        // CWD depth from wsParent: keil/vsc are siblings (depth 1); ht32ide runs from
+        // HT32-IDE/Project_xxx/HT32/ (depth 3).
+        const srcCwdDepth = projectOrigin === 'uv' ? 1 : 3;
+        const vscCwdDepth = 1;
+        const overrides   = projectOrigin === 'uv' ? VSC_FROM_KEIL : VSC_FROM_HT32IDE;
+        const srcBody     = extractFirstModeBlockBody(oldNorm, srcMode);
+
+        result = result.replace(
+          new RegExp(`(IF %VAR_MODE% EQU vsc[ \\t(][^\\n]*\\n)([\\s\\S]*?)(\\n\\))`, 'i'),
+          (_match, header, body, footer) => {
+            let newBody = body; // start with bundle vsc defaults
+
+            if (srcBody) {
+              // Carry only the keys listed in VSC_CARRY_KEYS.
+              // All other keys keep their bundle vsc defaults.
+              for (const [key, { fpRelative }] of Object.entries(VSC_CARRY_KEYS)) {
+                const srcValM = new RegExp(`^[ \\t]*SET[ \\t]+${key}[ \\t]*=(.*)$`, 'im').exec(srcBody);
+                if (!srcValM) continue;
+                if (!new RegExp(`^[ \\t]*SET[ \\t]+${key}[ \\t]*=`, 'im').test(newBody)) continue;
+
+                const rawVal = srcValM[1].trim();
+                let dstVal: string;
+
+                if (rawVal.startsWith('..')) {
+                  if (fpRelative) {
+                    // Value is used as %IN_FULL_PATH%\<VALUE>; adjust ".." count relative
+                    // to the effective depth of IN_FULL_PATH from wsParent.
+                    //   keil:    IN_FULL_PATH = .\HT32\<IC>\<IN_OBJ_PATH>
+                    //            effective = cwdDepth(1) + 2 (HT32+IC) + objDepth
+                    //   ht32ide: IN_FULL_PATH = .
+                    //            effective = cwdDepth(3) + 0
+                    //   vsc:     IN_FULL_PATH = Project_<IC>_AP\<IN_OBJ_PATH>
+                    //            effective = cwdDepth(1) + 1 (Project_) + objDepth
+                    const srcObjPath = /^[ \t]*SET[ \t]+IN_OBJ_PATH[ \t]*=(.+)$/im.exec(srcBody)?.[1]?.trim() ?? '';
+                    const vscObjPath = /^[ \t]*SET[ \t]+IN_OBJ_PATH[ \t]*=(.+)$/im.exec(body)?.[1]?.trim() ?? 'build';
+                    const srcFpDepth = srcMode === 'keil'
+                      ? srcCwdDepth + 2 + countPathComponents(srcObjPath)
+                      : srcCwdDepth; // ht32ide: IN_FULL_PATH=. → no extra depth
+                    const vscFpDepth = vscCwdDepth + 1 + countPathComponents(vscObjPath);
+                    dstVal = convertDepthPath(rawVal, srcFpDepth, vscFpDepth);
+                  } else {
+                    dstVal = convertDepthPath(rawVal, srcCwdDepth, vscCwdDepth);
+                  }
+                } else if (rawVal.includes('\\') || rawVal.includes('/')) {
+                  // Old-format path (e.g. %VAR%.axf.bin\AP_CRC.bin): keep only filename.
+                  const parts = rawVal.split(/[/\\]/);
+                  dstVal = parts[parts.length - 1];
+                } else {
+                  dstVal = rawVal; // simple filename: carry as-is
+                }
+
+                newBody = newBody.replace(
+                  new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=).*$`, 'im'),
+                  (_m: string, prefix: string) => `${prefix}${dstVal}`,
+                );
+              }
+            }
+
+            // Apply fixed-value overrides for format-different keys.
+            for (const [key, val] of Object.entries(overrides)) {
+              newBody = newBody.replace(
+                new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=).*$`, 'im'),
+                (_m: string, prefix: string) => `${prefix}${val}`,
+              );
+            }
+
+            return header + newBody + footer;
+          },
+        );
+      }
+      continue;
+    }
+
+    // Replace only the FIRST IF block for this mode in the new content
+    result = result.replace(
+      new RegExp(`(IF %VAR_MODE% EQU ${mode}[ \\t(][^\\n]*\\n)([\\s\\S]*?)(\\n\\))`, 'i'),
+      (_match, header, body, footer) => header + applyModeBlockBody(oldBody, body) + footer,
+    );
+  }
+
+  return hasCRLF ? result.replace(/\n/g, '\r\n') : result;
+}
+
 /**
  * Copy user-configured SET KEY=VALUE lines from oldContent into newContent.
  * Only keys present in both files are touched; missing keys are skipped.
+ * Also syncs SET values inside per-mode IF blocks.
  */
-function syncBatUserKeys(oldContent: string, newContent: string): string {
+function syncBatUserKeys(oldContent: string, newContent: string, projectOrigin?: 'uv' | 'ht32ide'): string {
   let result = newContent;
   for (const key of USER_SYNC_KEYS) {
     const oldMatch = new RegExp(`^([ \\t]*SET[ \\t]+${key}[ \\t]*=)(.*)$`, 'im').exec(oldContent);
@@ -39,6 +226,7 @@ function syncBatUserKeys(oldContent: string, newContent: string): string {
       (_match, prefix) => `${prefix}${oldMatch[2]}`
     );
   }
+  result = syncModeBlockKeys(oldContent, result, projectOrigin);
   return result;
 }
 
@@ -333,8 +521,12 @@ export interface AfterBuildSyncResult {
  * - batName not in bundled set → returns undefined (not our file).
  */
 function syncOneBat(
-  batAbs:        string,
-  afterbuildDir: string,
+  batAbs:         string,
+  afterbuildDir:  string,
+  projectOrigin?: 'uv' | 'ht32ide',
+  buildRelPath?:  string,
+  bgDirName?:     string,
+  deviceName?:    string,
 ): AfterBuildSyncResult | undefined {
   const batName = path.basename(batAbs).toLowerCase();
 
@@ -365,7 +557,7 @@ function syncOneBat(
         try {
           const legacyContent = fs.readFileSync(legacySrc, 'utf8');
           // syncBatUserKeys migrates keys that exist in legacyContent (e.g. APSEQ).
-          content = syncBatUserKeys(legacyContent, bundledContent);
+          content = syncBatUserKeys(legacyContent, bundledContent, projectOrigin);
           // Legacy srec_make.bat stores end address at 0x34 (not length) → APSAVE_ENDADDR=1.
           // It also runs HTEncrypt32.exe inline → AP_ENCRYPT=1.
           // These keys are absent from the old bat, so apply them explicitly.
@@ -385,6 +577,8 @@ function syncOneBat(
       }
       setupSRecordDir(batDir);
     }
+    if (buildRelPath) content = patchVscInFullPath(content, buildRelPath);
+    if (bgDirName && deviceName) content = patchVscFindPrePost(content, bgDirName, deviceName);
     fs.writeFileSync(batAbs, content);
     return {
       action:  'copied',
@@ -415,6 +609,17 @@ function syncOneBat(
   }
 
   if (bundledRev > 0 && existingRev >= bundledRev) {
+    if (buildRelPath || (bgDirName && deviceName)) {
+      let patched = existingContent;
+      if (buildRelPath) patched = patchVscInFullPath(patched, buildRelPath);
+      if (bgDirName && deviceName) patched = patchVscFindPrePost(patched, bgDirName, deviceName);
+      if (patched !== existingContent) {
+        const backupPath = batAbs + '.bak';
+        if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existingContent);
+        fs.writeFileSync(batAbs, patched);
+        return { action: 'updated', batPath: batAbs, message: `afterbuildSync: ${batName} vsc paths updated → ${batAbs}` };
+      }
+    }
     return { action: 'skipped', batPath: batAbs, message: '' };
   }
 
@@ -422,8 +627,10 @@ function syncOneBat(
   const backupPath = batAbs + '.bak';
   if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, existingContent);
 
-  let synced = syncBatUserKeys(existingContent, bundledContent);
+  let synced = syncBatUserKeys(existingContent, bundledContent, projectOrigin);
   synced = migrateAddYourCodeBlock(existingContent, synced);
+  if (buildRelPath) synced = patchVscInFullPath(synced, buildRelPath);
+  if (bgDirName && deviceName) synced = patchVscFindPrePost(synced, bgDirName, deviceName);
   fs.writeFileSync(batAbs, synced);
   return {
     action:  'updated',
@@ -461,6 +668,73 @@ function syncTPMakerDir(batDir: string, afterbuildDir: string): void {
       } catch { /* skip this file */ }
     }
   }
+}
+
+/**
+ * Patch the vsc IN_FULL_PATH in the "Prepare related settings" section to a
+ * literal path supplied by the extension.
+ *
+ * Only the quoted form `SET "IN_FULL_PATH=..."` is replaced — that form is
+ * unique to the vsc block; the unquoted keil/ht32ide assignments are untouched.
+ *
+ * @param buildRelPath  Path from wsRoot to the build dir, e.g. "Project_52352_AP\build"
+ */
+export function patchVscInFullPath(content: string, buildRelPath: string): string {
+  const hasCRLF = content.includes('\r\n');
+  const winPath = buildRelPath.replace(/\//g, '\\');
+  let result = content.replace(/\r\n/g, '\n');
+  result = result.replace(
+    /^([ \t]*SET[ \t]+"IN_FULL_PATH=)[^"]*"([ \t]*)$/m,
+    (_m, p1, p2) => `${p1}${winPath}"${p2}`,
+  );
+  if (hasCRLF) result = result.replace(/\n/g, '\r\n');
+  return result;
+}
+
+function computeIcNameSequence(deviceName: string): string[] {
+  const names: string[] = [deviceName];
+  let name = deviceName;
+  if (/^HT/i.test(name)) { name = name.slice(4); names.push(name); }
+  for (let i = 0; i < 8 && name.length > 0; i++) {
+    if (name[0] > '9') { name = name.slice(1); names.push(name); }
+    else break;
+  }
+  return [...new Set(names)].filter(Boolean);
+}
+
+function splitBgDirByIcName(bgDirName: string, deviceName: string): { pre: string; post: string } | undefined {
+  for (const ic of computeIcNameSequence(deviceName)) {
+    const idx = bgDirName.indexOf(ic);
+    if (idx !== -1) return { pre: bgDirName.slice(0, idx), post: bgDirName.slice(idx + ic.length) };
+  }
+  return undefined;
+}
+
+/**
+ * Patch the vsc FIND_PRE / FIND_POST line in srec_make_combo.bat so that the
+ * IC-name discovery loop can locate the hex file even when the project directory
+ * does not use the conventional `Project_<IC>_AP` naming.
+ *
+ * The bat's IC-name loop trims the input IC name until it finds a matching path.
+ * We reverse the process: given the actual bgDirName (e.g. "My52352Board"), we
+ * find which trimmed IC name appears in it and split out the prefix / suffix.
+ *
+ * Returns the content unchanged if the IC name does not appear in bgDirName
+ * (e.g. directory name has no IC number embedded).
+ */
+export function patchVscFindPrePost(content: string, bgDirName: string, deviceName: string): string {
+  const split = splitBgDirByIcName(bgDirName, deviceName);
+  if (!split) return content;
+  const findPre  = split.pre.replace(/\//g, '\\');
+  const findPost = split.post.replace(/\//g, '\\') + '\\build';
+  const hasCRLF = content.includes('\r\n');
+  let result = content.replace(/\r\n/g, '\n');
+  result = result.replace(
+    /^([ \t]*IF %VAR_MODE% EQU vsc[ \t]+SET "FIND_PRE=)[^"]*"([ \t]*&[ \t]*SET "FIND_POST=)[^"]*"([ \t]*(?:&.*)?)$/m,
+    (_m, p1, p2, p3) => `${p1}${findPre}"${p2}${findPost}"${p3}`,
+  );
+  if (hasCRLF) result = result.replace(/\n/g, '\r\n');
+  return result;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -521,29 +795,43 @@ function createSrecMakeVscodeBat(
  * @param postBuildCmd  Raw command from project.settings.json (no cmd /c wrapper)
  * @param wsRoot        HT32_VSCode/ directory (postBuildCmd paths are relative to this)
  * @param extensionPath VS Code extension install directory
- * @param targetName    Build output base-name (e.g. "0902_21125231_F52352_AP")
+ * @param targetName     Build output base-name (e.g. "0902_21125231_F52352_AP")
+ * @param projectOrigin  Conversion origin — used to derive the vsc IF block when migrating
+ *                       from a pre-vsc bat that has no vsc block.
+ * @param bgDir          Absolute path to the project's build-gen directory (e.g. HT32_VSCode/Project_52352_AP).
+ *                       When provided, the vsc IN_FULL_PATH in srec_make_combo.bat is patched to the
+ *                       literal build path relative to wsRoot, instead of the dynamic assembled formula.
  */
 export function syncAfterBuildBats(
-  postBuildCmd:  string,
-  wsRoot:        string,
-  extensionPath: string,
-  targetName?:   string,
-  deviceName?:   string,
+  postBuildCmd:   string,
+  wsRoot:         string,
+  extensionPath:  string,
+  targetName?:    string,
+  deviceName?:    string,
+  projectOrigin?: 'uv' | 'ht32ide',
+  bgDir?:         string,
+  writtenBats?:   Set<string>,
 ): AfterBuildSyncResult[] {
   const batToken = parseBatPath(postBuildCmd);
   if (!batToken) return [];
 
   const batAbs        = path.isAbsolute(batToken) ? batToken : path.resolve(wsRoot, batToken);
   const afterbuildDir = path.join(extensionPath, 'afterbuild');
+  const buildRelPath  = bgDir
+    ? path.join(path.relative(wsRoot, bgDir), 'build').replace(/\//g, '\\')
+    : undefined;
+  const bgDirName = bgDir ? path.basename(bgDir) : undefined;
 
   const results: AfterBuildSyncResult[] = [];
   const handled = new Set<string>();
 
   // Sync the primary bat referenced in postBuildCmd
-  const primary = syncOneBat(batAbs, afterbuildDir);
+  if (writtenBats?.has(batAbs.toLowerCase())) return results;
+  const primary = syncOneBat(batAbs, afterbuildDir, projectOrigin, buildRelPath, bgDirName, deviceName);
   if (primary) {
     results.push(primary);
     handled.add(batAbs.toLowerCase());
+    writtenBats?.add(batAbs.toLowerCase());
   } else {
     // Case 1: direct call to srec_make.bat — create srec_make_vscode.bat for VSCode.
     // srec_make.bat is left untouched so Keil continues to work.
@@ -579,9 +867,22 @@ export function syncAfterBuildBats(
     const sibAbs = path.join(batDir, sibling);
     if (handled.has(sibAbs.toLowerCase())) continue;
     if (!bundledNames.has(sibling.toLowerCase())) continue;
+    // Don't process IAP-type bats on behalf of an AP primary bat (and vice versa).
+    // afterbuild_iap.bat must be patched with IAP bgDir params; letting AP patch it
+    // first (and lock it via writtenBats) would leave FIND_POST=_AP\build, breaking IAP builds.
+    // Use primary bat filename (reliable, bundle-defined) rather than bgDirName (user-defined).
+    // Guard applies only to afterbuild_* bats (which have AP/IAP variants); neutral bats
+    // (srec_make_combo.bat, DFUmaker_combo.bat) pass through and rely on writtenBats first-wins.
+    const sibIsIap = /iap/i.test(path.basename(sibling, '.bat'));
+    const bgIsIap  = /iap/i.test(path.basename(batAbs, '.bat'));
+    if (/^afterbuild/i.test(path.basename(sibling, '.bat')) && sibIsIap !== bgIsIap) continue;
+    if (writtenBats?.has(sibAbs.toLowerCase())) continue;
     handled.add(sibAbs.toLowerCase());
-    const r = syncOneBat(sibAbs, afterbuildDir);
-    if (r) results.push(r);
+    const r = syncOneBat(sibAbs, afterbuildDir, projectOrigin, buildRelPath, bgDirName, deviceName);
+    if (r) {
+      results.push(r);
+      writtenBats?.add(sibAbs.toLowerCase());
+    }
   }
 
   // srec_make_combo.bat needs TPMaker/setting_template.ini at runtime.

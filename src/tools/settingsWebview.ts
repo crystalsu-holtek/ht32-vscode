@@ -60,6 +60,7 @@ export type ProjectSettings = {
   dbgCtrlEnable?: boolean;              // master switch — write debug control register(s) on connect
   dbgCtrlBits?: Record<string, boolean>; // per-bit enable map; keys from conf/dbg-ctrl.ini (e.g. wdt/slp/…)
   // Read-only conversion metadata (written by convert/create, not user-editable via webview)
+  convertOrigin?: 'uv' | 'ht32ide';  // source of the conversion: uVision or HT32-IDE
   mcu?:         string;   // e.g. "cortex-m0" / "cortex-m4"
   targetName?:  string;   // project/target name (used for ELF filename)
   ramOrigin?:   string;   // e.g. "0x20000000"
